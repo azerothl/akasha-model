@@ -194,3 +194,6 @@ jobs:
 
       - name: Chess smoke
         run: .venv/bin/python examples/chess/test_smoke.py
+
+      - name: Typed capture profile smoke
+        run: .venv/bin/pytest -q tests/test_inference_api.py -k capture_profile

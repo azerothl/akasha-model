@@ -18,9 +18,11 @@ from torch.utils.data import Dataset
 
 from .data import _bytes
 from .primitives import (
-    ChoiceQuestion, NoulQuestion, OptionSpec, ScoreLevel, ScoreQuestion,
+    ChoiceQuestion,
+    OptionSpec,
+    ScoreLevel,
+    ScoreQuestion,
 )
-
 
 State = str | dict[str, Any] | list[Any]
 
@@ -216,10 +218,19 @@ class MultiQuestionCollator:
         self.max_score_levels = max_score_levels
 
     def __call__(self, examples: list[MultiQuestionExample]) -> dict[str, dict[str, torch.Tensor]]:
+        result = self.collate_questions(examples)
+        result["states"] = self.collate_states([example.context for example in examples])
+        return result
+
+    def collate_states(self, states: list[State]) -> dict[str, torch.Tensor]:
+        state_ids, state_mask = _pad([_bytes(serialize_state(state), self.context_tokens)
+                                      for state in states])
+        return {"context_ids": state_ids, "context_mask": state_mask}
+
+    def collate_questions(
+        self, examples: list[MultiQuestionExample],
+    ) -> dict[str, dict[str, torch.Tensor]]:
         groups = {kind: [] for kind in ("choice", "score", "noul")}
-        states = [_bytes(serialize_state(example.context), self.context_tokens)
-                  for example in examples]
-        state_ids, state_mask = _pad(states)
         for state_index, example in enumerate(examples):
             for question in example.questions:
                 item = dict(question)
@@ -229,7 +240,6 @@ class MultiQuestionCollator:
             kind: _group_batch(items, self.question_tokens, self.option_tokens)
             for kind, items in groups.items() if items
         }
-        result["states"] = {"context_ids": state_ids, "context_mask": state_mask}
         if "score" in result:
             mask = result["score"]["level_mask"]
             if mask.shape[1] > self.max_score_levels:
@@ -305,11 +315,9 @@ class MultiQuestionTinyScorer(nn.Module):
                             valid.to(counts.dtype))
         return F.normalize(counts, p=2, dim=-1)
 
-    def _lexical_overlap(self, context_ids: torch.Tensor,
-                         context_mask: torch.Tensor,
+    def _lexical_overlap(self, context_hist: torch.Tensor,
                          option_ids: torch.Tensor,
                          option_mask: torch.Tensor) -> torch.Tensor:
-        context_hist = self._ngram_hist(context_ids, context_mask)
         shape = option_ids.shape
         option_hist = self._ngram_hist(
             option_ids.reshape(-1, shape[-1]),
@@ -325,12 +333,23 @@ class MultiQuestionTinyScorer(nn.Module):
         return self.fuse(torch.cat((state, question), dim=-1))
 
     def forward(self, batch: dict[str, dict[str, torch.Tensor]]) -> dict[str, torch.Tensor]:
-        outputs: dict[str, torch.Tensor] = {}
         # Encode every state once, then fan it out to the independent heads.
-        context = self._pool(
-            batch["states"]["context_ids"], batch["states"]["context_mask"],
-            self.context_position,
-        )
+        return self.forward_encoded(batch, self.encode_states(batch["states"], choice="choice" in batch))
+
+    def encode_states(
+        self, states: dict[str, torch.Tensor], *, choice: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        ids, mask = states["context_ids"], states["context_mask"]
+        context = self._pool(ids, mask, self.context_position)
+        histogram = self._ngram_hist(ids, mask) if choice and self.encoder == "lexical" else None
+        return context, histogram
+
+    def forward_encoded(
+        self, batch: dict[str, dict[str, torch.Tensor]],
+        encoded: tuple[torch.Tensor, torch.Tensor | None],
+    ) -> dict[str, torch.Tensor]:
+        outputs: dict[str, torch.Tensor] = {}
+        context, histogram = encoded
         if "choice" in batch:
             data = batch["choice"]
             base = self._base(context, data)
@@ -342,10 +361,9 @@ class MultiQuestionTinyScorer(nn.Module):
             queries = self.option_projection(options)
             keys = self.context_projection(base).unsqueeze(1)
             logits = (queries * keys).sum(-1) / rank_scale(queries.shape[-1])
-            if self.encoder == "lexical":
+            if histogram is not None:
                 overlap = self._lexical_overlap(
-                    batch["states"]["context_ids"],
-                    batch["states"]["context_mask"],
+                    histogram[data["state_indices"]],
                     data["option_ids"],
                     data["option_token_mask"],
                 )

@@ -12,6 +12,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from .evidence import EvidenceRule
 
 Primitive = Literal["choice", "score", "noul"]
 
@@ -55,6 +56,8 @@ class ChoiceQuestion:
     instructions: str
     options: tuple[OptionSpec, ...]
     primitive: Primitive = "choice"
+    no_candidate: str | None = None
+    insufficient_context: str | None = None
 
     def __post_init__(self) -> None:
         _non_empty(self.question_id, "question_id")
@@ -66,6 +69,10 @@ class ChoiceQuestion:
         names = [option.name for option in self.options]
         if len(names) != len(set(names)):
             raise ValueError("Choice option names must be unique")
+        abstention = [name for name in (self.no_candidate, self.insufficient_context)
+                      if name is not None]
+        if any(name not in names for name in abstention) or len(set(abstention)) != len(abstention):
+            raise ValueError("Choice abstention options must be distinct names in the menu")
 
 
 @dataclass(frozen=True)
@@ -105,7 +112,9 @@ class NoulQuestion:
         if self.primitive != "noul":
             raise ValueError("NoulQuestion primitive must be 'noul'")
         if self.criteria is not None:
-            if len(self.criteria) != 2 or any(not item.strip() for item in self.criteria):
+            if len(self.criteria) != 2 or any(
+                not isinstance(item, str) or not item.strip() for item in self.criteria
+            ):
                 raise ValueError("Noul criteria must contain true and false descriptions")
 
 
@@ -113,6 +122,7 @@ class NoulQuestion:
 class DecisionRequest:
     state: str | dict[str, Any] | list[Any]
     questions: tuple[ChoiceQuestion | ScoreQuestion | NoulQuestion, ...]
+    evidence_rules: tuple[EvidenceRule, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.state, (str, dict, list)):
@@ -122,6 +132,8 @@ class DecisionRequest:
         ids = [question.question_id for question in self.questions]
         if len(ids) != len(set(ids)):
             raise ValueError("question_id values must be unique")
+        if any(rule.question_id not in ids for rule in self.evidence_rules):
+            raise ValueError("evidence rules must refer to a question in the request")
 
 
 @dataclass(frozen=True)
