@@ -185,7 +185,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not all(2 <= count <= 255 for count in args.pools) or min(args.threads, args.repetitions) < 1:
-        parser.error("pools must contain 2-255 candidates, and threads and repetitions must be positive")
+        parser.error("pools must contain 2–255 candidates, and threads and repetitions must be positive")
     torch.set_num_threads(args.threads)
     device = select_device(args.device)
     with deny_network():

@@ -34,15 +34,15 @@ def test_choice_canonical_mapping_keeps_soft_targets_and_breaks_ties_by_name():
 
 
 def test_evidence_unicode_pointers_strict_types_and_missing_cases():
-    assert verify_evidence("?? �tat ??", TextEvidence(2, 6, "�tat"))
-    assert not verify_evidence("?? �tat ??", TextEvidence(3, 7, "�tat"))
+    assert verify_evidence("𝄞 état 😊", TextEvidence(2, 6, "état"))
+    assert not verify_evidence("𝄞 état 😊", TextEvidence(3, 7, "état"))
     assert not verify_evidence("", TextEvidence(0, 0, ""))
-    state = {"a/~": [{"�": False}]}
-    pointer = "/a~1~0/0/�"
+    state = {"a/~": [{"é": False}]}
+    pointer = "/a~1~0/0/é"
     assert verify_evidence(state, JsonEvidence(pointer, False))
     assert not verify_evidence(state, JsonEvidence(pointer, 0))
-    assert not verify_evidence(state, JsonEvidence("/a~1~0/00/�", False))
-    assert not verify_evidence(state, JsonEvidence("/a~1~0/1/�", False))
+    assert not verify_evidence(state, JsonEvidence("/a~1~0/00/é", False))
+    assert not verify_evidence(state, JsonEvidence("/a~1~0/1/é", False))
     assert not verify_evidence(state, JsonEvidence("/a~7", None))
     assert not verify_evidence(state, JsonEvidence("/missing", None))
     assert verify_evidence(state, JsonEvidence("", state))

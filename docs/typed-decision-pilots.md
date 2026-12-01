@@ -49,7 +49,7 @@ MASK checkpoints give no evidence about the precision of acceptance.
 
 The threshold stage filters the existing `ready` decisions by the minimum
 of the three required Noul probabilities. It chooses the highest calibration
-coverage whose one-sided Clopper-Pearson upper error bound fits the budget.
+coverage whose one-sided Clopper–Pearson upper error bound fits the budget.
 The resulting threshold is evaluated once on test. Any false ready within a
 group counts as one group error. Test labels never select a threshold. A bound
 at 95% confidence requires exchangeable independent groups for the target
@@ -88,7 +88,7 @@ MASK reference has 47,297. Each profile warms up and times 30 batch-one
 requests at 1, 4 and 16 questions. Adding unrelated questions changed the
 first Choice probability by at most about 6e-8 across the pilot. At 16
 questions the shared model consistently cut median collation time, from
-roughly 2.6-3.3 ms down to 1.1-1.4 ms in one run. The complete request timing
+roughly 2.6–3.3 ms down to 1.1–1.4 ms in one run. The complete request timing
 varied enough across repeats that these runs do not establish an end-to-end
 speedup. The benchmark prototype reuses the state inside each request. An
 inter-request cache would need an exact state key, checkpoint and tokenizer
@@ -117,7 +117,7 @@ the transfer split. None of the arms accepted a threshold under the risk
 budget. These results support keeping the current training recipe and
 testing higher-quality, licensed teacher distributions on unseen workflows.
 They do not estimate RLCD's effect on a stronger teacher distribution or
-replicate the partial-feedback objective of LightDecision-1.
+replicate the partial-feedback objective of LightDecision‑1.
 
 Sources: [LightDecision-1](https://arxiv.org/abs/2611.37375),
 [Narrow Decision Models](https://arxiv.org/abs/2610.25553),
