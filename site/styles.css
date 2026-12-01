@@ -538,6 +538,15 @@ pre,
   border-color: var(--accent);
 }
 
+.nav-links a[aria-current="page"] {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.docs-page {
+  padding: clamp(1.5rem, 5vh, 3rem) clamp(1.25rem, 4vw, 3rem);
+}
+
 #documentation {
   scroll-margin-top: 6rem;
 }
