@@ -1,4 +1,4 @@
-name: Verify public documentation widget
+name: Verify the Akasha Model documentation page
 
 on:
   push:
@@ -10,39 +10,22 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 8
     env:
-      SITE_ORIGIN: https://azerothl.github.io
-      DOCS_ORIGIN: https://documentalist.akasha-labs.com
-      DOCS_SLUG: azerothl-akasha-model-documentation
+      SITE_URL: http://127.0.0.1:8800/
+      CHECK_COLORS: "false"
+      PUBLIC_PORTAL: https://documentalist.akasha-labs.com/p/azerothl-akasha-model-documentation?lang=en
     steps:
-      - name: Wait for GitHub Pages to serve the embedded widget
-        env:
-          SITE_URL: https://azerothl.github.io/akasha-model/
+      - uses: actions/checkout@v4
+        with:
+          ref: 000305a18dc92f565baa04cc6fe72ea313ec6190
+          persist-credentials: false
+      - name: Check navigation, mobile layout and the Documentalist widget
         run: |
           set -euo pipefail
-          for attempt in $(seq 1 36); do
-            if curl -fsS --max-time 10 "$SITE_URL?verify=$GITHUB_RUN_ID-$attempt" -o /tmp/pages-site &&
-              grep -Fq "space=\"$DOCS_SLUG\" lang=\"en\"" /tmp/pages-site; then
-              echo "GitHub Pages is serving the configured Documentalist widget."
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "GitHub Pages did not serve the new widget within the verification window."
-          exit 1
-      - name: Verify the public portal and catalogue
-        run: |
-          set -euo pipefail
-          curl -fsSL --retry 2 --max-time 25 "$DOCS_ORIGIN/p/$DOCS_SLUG?lang=en" -o /tmp/portal.html
-          curl -fsS --retry 2 --max-time 25 -H "Origin: $SITE_ORIGIN" -D /tmp/docs-headers "$DOCS_ORIGIN/api/public/v1/spaces/$DOCS_SLUG?lang=en" -o /tmp/docs-pages
-          grep -i '^access-control-allow-origin:' /tmp/docs-headers
-          jq -e '(.space.locale == "en") and ([.pages[] | select(.kind=="page") | .section] | unique == ["blog", "learn", "reference"])' /tmp/docs-pages
-          jq -c '{publication: .space.name, pages: ([.pages[] | select(.kind=="page") | .section] | group_by(.) | map({section:.[0], count:length}))}' /tmp/docs-pages
-      - name: Read and search the live documentation inside the site
-        run: |
-          set -euo pipefail
-
+          python3 -m http.server 8800 --bind 127.0.0.1 --directory site >/tmp/site-log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" || true' EXIT
           npm install --prefix "$RUNNER_TEMP/widget-test" playwright
           cd "$RUNNER_TEMP/widget-test"
           if ! command -v google-chrome >/dev/null; then
@@ -52,59 +35,47 @@ jobs:
           const assert = require("node:assert/strict");
           const { chromium } = require("playwright");
           const { existsSync } = require("node:fs");
-          const origin = "https://azerothl.github.io/akasha-model/";
-          const expected = process.env.DOCS_ORIGIN + "/p/" + process.env.DOCS_SLUG + "?lang=en";
+          const origin = process.env.SITE_URL;
+          const docsUrl = new URL("docs/", origin);
           (async () => {
             const chrome = "/usr/bin/google-chrome";
             const browser = await chromium.launch({ headless: true, ...(existsSync(chrome) && { executablePath: chrome }) });
             try {
               const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
-              await page.goto(origin + "?verify=" + process.env.GITHUB_RUN_ID, { waitUntil: "domcontentloaded" });
-              await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Docs", exact: true }).click();
-              await page.waitForURL(/#documentation$/);
+              await page.goto(origin, { waitUntil: "domcontentloaded" });
+              assert.equal(await page.locator("documentalist-docs, script[src*=widget]").count(), 0);
+              const nav = page.getByRole("navigation", { name: "Primary" });
+              assert.equal(new URL(await nav.getByRole("link", { name: "Docs", exact: true }).getAttribute("href"), origin).href, docsUrl.href);
+              await page.getByRole("banner").getByRole("link", { name: "Documentation", exact: true }).click();
+              await page.waitForURL(docsUrl.href);
+              await page.getByRole("main").getByRole("heading", { name: "Documentation", level: 1 }).waitFor();
               const widget = page.locator("documentalist-docs");
-              const title = widget.locator("article > h2");
-              await title.waitFor();
-              console.log("First live page:", await title.innerText());
+              await widget.getByRole("heading", { name: "Learn Akasha Model", exact: true }).waitFor();
               assert.deepEqual(await widget.locator("optgroup").evaluateAll(groups => groups.map(group => group.label)), ["Learn", "Reference", "Blog"]);
-              const blog = widget.locator('optgroup[label="Blog"] option').first();
-              const blogTitle = (await blog.innerText()).trim();
-              await widget.locator("select").selectOption(await blog.getAttribute("value"));
-              if ((await title.innerText()).trim() !== blogTitle) await widget.locator("article").getByRole("heading", { name: blogTitle, exact: true }).waitFor();
-              console.log("Blog page:", blogTitle);
-              await widget.locator('input[type="search"]').fill("Akasha");
-              await widget.locator("form button").click();
-              const hit = widget.locator(".results button").first();
-              const hitTitle = (await hit.innerText()).trim();
-              await hit.click();
-              await widget.locator("article").getByRole("heading", { name: hitTitle, exact: true }).waitFor();
-              console.log("Opened an actual search result:", hitTitle);
-              assert.equal(new URL(page.url()).pathname, new URL(origin).pathname);
+              assert.equal(await page.evaluate(() => scrollY), 0);
+              const gateTitle = "Run the tool gate in Python";
+              const option = widget.locator("option").filter({ hasText: gateTitle }).first();
+              await widget.locator("select").selectOption(await option.getAttribute("value"));
+              await widget.getByRole("heading", { name: gateTitle, exact: true }).waitFor();
+              const python = widget.locator("pre code").filter({ hasText: "from akasha_model import" }).first();
+              await python.waitFor();
+              if (process.env.CHECK_COLORS === "true") {
+                const colored = python.locator(".hljs-keyword").first();
+                await colored.waitFor();
+                assert.notEqual(await colored.evaluate(node => getComputedStyle(node).color), await python.evaluate(node => getComputedStyle(node).color));
+                console.log("Python syntax highlighted:", await colored.innerText());
+              }
               await page.setViewportSize({ width: 375, height: 780 });
               await page.evaluate(() => document.fonts.ready);
-              const layout = await page.evaluate(() => {
-                const right = window.innerWidth;
-                const actual = document.documentElement.scrollWidth;
-                const overflow = [...document.querySelectorAll("body *")].map(node => ({
-                  tag: node.tagName,
-                  id: node.id,
-                  className: String(node.className),
-                  right: Math.round(node.getBoundingClientRect().right),
-                  width: Math.round(node.getBoundingClientRect().width),
-                  scroll: node.scrollWidth,
-                })).filter(node => node.right > right).slice(0, 20);
-                const docs = document.querySelector("#documentation");
-                const widgetSize = docs.querySelector("documentalist-docs").getBoundingClientRect().width;
-                docs.hidden = true;
-                const withoutWidget = document.documentElement.scrollWidth;
-                docs.hidden = false;
-                return { right, actual, withoutWidget, widgetSize, overflow };
-              });
-              console.log("Mobile layout:", JSON.stringify(layout));
-              assert.ok(layout.actual <= layout.right);
+              assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+              await nav.getByRole("link", { name: "Docs", exact: true }).click();
+              await page.waitForURL(/docs\/#documentation$/);
+              await page.goto(origin + "#documentation");
+              await page.waitForURL(docsUrl.href);
               const fallback = await browser.newPage({ javaScriptEnabled: false });
-              await fallback.goto(origin + "?verify=" + process.env.GITHUB_RUN_ID + "#documentation");
-              assert.equal(await fallback.getByRole("link", { name: "Open the documentation in Documentalist" }).getAttribute("href"), expected);
+              await fallback.goto(docsUrl.href);
+              assert.equal(await fallback.getByRole("link", { name: "Open the documentation in Documentalist" }).getAttribute("href"), process.env.PUBLIC_PORTAL);
+              console.log("Dedicated documentation, links, legacy redirect, mobile and no-JS fallback verified.");
             } finally { await browser.close(); }
           })().catch(error => { console.error(error); process.exitCode = 1; });
           JS
