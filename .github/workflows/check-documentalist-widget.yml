@@ -16,10 +16,21 @@ jobs:
       DOCS_ORIGIN: https://documentalist.akasha-labs.com
       DOCS_SLUG: azerothl-akasha-model-documentation
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 18077e2f3b4e7440ef3942b734a75f1c900d13d8
-          persist-credentials: false
+      - name: Wait for GitHub Pages to serve the embedded widget
+        env:
+          SITE_URL: https://azerothl.github.io/akasha-model/
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 36); do
+            if curl -fsS --max-time 10 "$SITE_URL?verify=$GITHUB_RUN_ID-$attempt" -o /tmp/pages-site &&
+              grep -Fq "space=\"$DOCS_SLUG\" lang=\"en\"" /tmp/pages-site; then
+              echo "GitHub Pages is serving the configured Documentalist widget."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "GitHub Pages did not serve the new widget within the verification window."
+          exit 1
       - name: Verify the public portal and catalogue
         run: |
           set -euo pipefail
@@ -31,9 +42,7 @@ jobs:
       - name: Read and search the live documentation inside the site
         run: |
           set -euo pipefail
-          python3 -m http.server 8800 --bind 127.0.0.1 --directory site >/tmp/site-log 2>&1 &
-          server_pid=$!
-          trap 'kill "$server_pid" || true' EXIT
+
           npm install --prefix "$RUNNER_TEMP/widget-test" playwright
           cd "$RUNNER_TEMP/widget-test"
           if ! command -v google-chrome >/dev/null; then
@@ -43,14 +52,14 @@ jobs:
           const assert = require("node:assert/strict");
           const { chromium } = require("playwright");
           const { existsSync } = require("node:fs");
-          const origin = "http://127.0.0.1:8800";
+          const origin = "https://azerothl.github.io/akasha-model/";
           const expected = process.env.DOCS_ORIGIN + "/p/" + process.env.DOCS_SLUG + "?lang=en";
           (async () => {
             const chrome = "/usr/bin/google-chrome";
             const browser = await chromium.launch({ headless: true, ...(existsSync(chrome) && { executablePath: chrome }) });
             try {
               const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
-              await page.goto(origin, { waitUntil: "domcontentloaded" });
+              await page.goto(origin + "?verify=" + process.env.GITHUB_RUN_ID, { waitUntil: "domcontentloaded" });
               await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Docs", exact: true }).click();
               await page.waitForURL(/#documentation$/);
               const widget = page.locator("documentalist-docs");
@@ -70,7 +79,7 @@ jobs:
               await hit.click();
               await widget.locator("article").getByRole("heading", { name: hitTitle, exact: true }).waitFor();
               console.log("Opened an actual search result:", hitTitle);
-              assert.equal(new URL(page.url()).origin, origin);
+              assert.equal(new URL(page.url()).pathname, new URL(origin).pathname);
               await page.setViewportSize({ width: 375, height: 780 });
               await page.evaluate(() => document.fonts.ready);
               const layout = await page.evaluate(() => {
@@ -94,7 +103,7 @@ jobs:
               console.log("Mobile layout:", JSON.stringify(layout));
               assert.ok(layout.actual <= layout.right);
               const fallback = await browser.newPage({ javaScriptEnabled: false });
-              await fallback.goto(origin + "/#documentation");
+              await fallback.goto(origin + "?verify=" + process.env.GITHUB_RUN_ID + "#documentation");
               assert.equal(await fallback.getByRole("link", { name: "Open the documentation in Documentalist" }).getAttribute("href"), expected);
             } finally { await browser.close(); }
           })().catch(error => { console.error(error); process.exitCode = 1; });
