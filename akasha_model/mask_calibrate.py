@@ -209,7 +209,7 @@ def main() -> None:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps({**calibration, "before": before, "after": after}, indent=2)
                                + "\n", encoding="utf-8")
-    print(json.dumps({"checkpoint": str(args.output), "temperatures": dict(zip(QTYPE_NAMES.values(), temperatures)),
+    print(json.dumps({"checkpoint": str(args.output), "temperatures": dict(zip(QTYPE_NAMES.values(), temperatures, strict=True)),
                       "device": str(device)}))
 
 
