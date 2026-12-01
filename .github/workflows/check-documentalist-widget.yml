@@ -1,0 +1,30 @@
+name: Verify public documentation widget
+
+on:
+  push:
+    branches: [check/documentalist-public-widget]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Identify the published Akasha Model space
+        env:
+          DOCUMENTALIST: https://documentalist.akasha-labs.com
+          SITE_ORIGIN: https://azerothl.github.io
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 25 "$DOCUMENTALIST/" -o /tmp/documentalist.html
+          grep -Eo 'href="/p/[^"?#]+' /tmp/documentalist.html | sort -u
+          for slug in akasha-model azerothl-akasha-model; do
+            echo "Testing $slug"
+            if curl -fsS --max-time 25 -H "Origin: $SITE_ORIGIN" -D /tmp/documentalist-headers "$DOCUMENTALIST/api/public/v1/spaces/$slug?lang=en" -o /tmp/documentalist-pages.json; then
+              grep -i '^access-control-allow-origin:' /tmp/documentalist-headers
+              jq -c '{space, sections: ([.pages[] | select(.kind=="page") | .section] | group_by(.) | map({section:.[0], count:length})), first: ([.pages[] | select(.kind=="page")][0] | .path)}' /tmp/documentalist-pages.json
+            fi
+          done
+          curl -fsS --max-time 25 "$DOCUMENTALIST/embed/v1/widget.js" -o /tmp/documentalist-widget.js
+          grep -F 'customElements.define(elementName, DocumentalistDocs);' /tmp/documentalist-widget.js
