@@ -534,6 +534,16 @@ pre,
   border-color: var(--accent);
 }
 
+#documentation {
+  scroll-margin-top: 6rem;
+}
+
+documentalist-docs {
+  display: block;
+  --documentalist-accent: var(--accent-deep);
+  --documentalist-background: var(--panel);
+}
+
 .site-footer {
   padding: 2rem clamp(1.25rem, 4vw, 3rem) 3rem;
   border-top: 1px solid var(--line);
