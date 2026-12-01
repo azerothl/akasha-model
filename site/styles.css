@@ -480,6 +480,10 @@ main section {
   width: 100%;
 }
 
+.demo-copy {
+  min-width: 0;
+}
+
 .demo-copy h3 {
   margin: 0 0 0.5rem;
   font-family: var(--font-display);
@@ -532,6 +536,16 @@ pre,
 .links-grid a:hover {
   color: var(--accent);
   border-color: var(--accent);
+}
+
+#documentation {
+  scroll-margin-top: 6rem;
+}
+
+documentalist-docs {
+  display: block;
+  --documentalist-accent: var(--accent-deep);
+  --documentalist-background: var(--panel);
 }
 
 .site-footer {
