@@ -19,6 +19,7 @@ dependencies = []
 torch = ["numpy>=1.26", "torch>=2.2"]
 transformers = ["numpy>=1.26", "torch>=2.2", "transformers>=4.45"]
 eval = ["numpy>=1.26", "torch>=2.2", "datasets>=3"]
+captures = ["numpy>=1.26", "torch>=2.2", "pillow>=11"]
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
 games = [
   "numpy>=1.26",
@@ -43,6 +44,7 @@ akasha-multitask-eval = "akasha_model.multitask_eval:main"
 akasha-multitask-calibrate = "akasha_model.multitask_calibrate:main"
 akasha-rlcd-train = "akasha_model.rlcd:main"
 akasha-typed-eval = "akasha_model.typed_decisions:main"
+akasha-decide = "akasha_model.inference:main"
 akasha-mask-calibrate = "akasha_model.mask_calibrate:main"
 
 [tool.setuptools.packages.find]

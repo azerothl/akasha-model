@@ -18,6 +18,7 @@ from benchmark_typed_gate import LocalScorer, sync
 from akasha_model.checkpoints import load_any_checkpoint
 from akasha_model.model import select_device
 from akasha_model.offline import deny_network
+from akasha_model.rerank import CrossEncoder
 
 
 def examples():
@@ -119,29 +120,6 @@ def typed_rank(scorer, query, candidates, kind):
     return [result.probabilities["relevance"][1] for result in scorer.run(rows)[0]]
 
 
-class CrossEncoder:
-    def __init__(self, path, device, index, max_length=512):
-        from transformers import AutoModelForSequenceClassification, AutoTokenizer
-
-        self.device, self.index, self.max_length = device, index, max_length
-        with deny_network():
-            self.tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
-            self.model = AutoModelForSequenceClassification.from_pretrained(
-                path, local_files_only=True).to(device).eval()
-
-    @torch.inference_mode()
-    def __call__(self, query, candidates):
-        batch = self.tokenizer([query] * len(candidates), [item["text"] for item in candidates],
-                               padding=True, truncation=True, max_length=self.max_length,
-                               return_tensors="pt")
-        logits = self.model(**batch.to(self.device)).logits
-        if logits.shape[-1] == 1:
-            return logits[:, 0].tolist()
-        if not 0 <= self.index < logits.shape[-1]:
-            raise ValueError("cross-encoder relevance label index is out of range")
-        return logits.softmax(-1)[:, self.index].tolist()
-
-
 def compare(rows, scorers, pools, device, repetitions):
     result = {}
     for pool in pools:
@@ -210,8 +188,11 @@ def main():
                "noul": lambda query, candidates: typed_rank(scorer, query, candidates, "noul"),
                "choice": lambda query, candidates: typed_rank(scorer, query, candidates, "choice")}
     if args.cross_encoder:
-        scorers["cross_encoder"] = CrossEncoder(args.cross_encoder, device, args.positive_index,
-                                                args.cross_encoder_max_length)
+        reference = CrossEncoder(args.cross_encoder, device, args.positive_index,
+                                 args.cross_encoder_max_length)
+        scorers["cross_encoder"] = lambda query, candidates: reference.score(
+            query, [item["text"] for item in candidates],
+        )
     report = {"dataset": args.data.name if args.data else "synthetic support retrieval v1",
               "checkpoint": args.checkpoint.name, "device": str(device), "threads": args.threads,
               "results": compare(load_queries(args.data), scorers, args.pools, device, args.repetitions),

@@ -14,6 +14,8 @@ The public comparison for this shape of model is TypeSafe [Jev](https://typesafe
 
 **Concrete use cases beyond the gate** (support triage, OS action menus, multi-signal checklists, ensemble abstention, Wikispeedia, vision lab): [docs/use-cases.md](https://github.com/azerothl/akasha-model/blob/main/docs/use-cases.md).
 
+**Local typed inference for applications** ([Python and JSONL guide](docs/typed-decision-api.md)).
+
 ## Try it (Path A, ~30 seconds)
 
 No torch, no Hub download, no side effects. From a repository checkout:
