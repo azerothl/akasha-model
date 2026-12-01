@@ -5,6 +5,11 @@ JSONL interfaces score `Choice`, `Score` and `Noul` together. The checkpoint
 loader uses local weights and, for Hugging Face MASK encoders, a local encoder
 snapshot.
 
+The [JSONL and Python tutorial](documentalist/learn/score-local-requests.md)
+uses the byte checkpoint available in the v0.4.0 checkout. See the
+[API reference](documentalist/reference/typed-decisions.md) for request fields,
+limits and CLI options.
+
 ```sh
 akasha-decide --checkpoint runs/akasha-rlcd-tiny.pt --input requests.jsonl \
   --batch-size 8 --canonical-choice

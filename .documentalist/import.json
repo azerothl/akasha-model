@@ -2,6 +2,8 @@
   "repository": "azerothl/akasha-model",
   "branch": "main",
   "path": "docs/documentalist/reference",
+  "learnPath": "docs/documentalist/learn",
+  "blogPath": "docs/documentalist/blog",
   "format": "auto",
   "locale": "en"
 }

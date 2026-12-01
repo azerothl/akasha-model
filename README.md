@@ -14,7 +14,9 @@ The public comparison for this shape of model is TypeSafe [Jev](https://typesafe
 
 **Concrete use cases beyond the gate** (support triage, OS action menus, multi-signal checklists, ensemble abstention, Wikispeedia, vision lab): [docs/use-cases.md](https://github.com/azerothl/akasha-model/blob/main/docs/use-cases.md).
 
-**Local typed inference for applications** ([Python and JSONL guide](docs/typed-decision-api.md)).
+**New in v0.4.0.** The `akasha-decide` command and Python API score Choice, Score, and Noul in batches from local checkpoints. The release adds explicit uncertainty, verified evidence, reusable byte-encoded state, an opt-in reranker, and a static interface capture demo. See the [inference guide](docs/typed-decision-api.md) and [release notes](https://github.com/azerothl/akasha-model/releases/tag/v0.4.0).
+
+**Documentation.** Start with [Learn](docs/documentalist/learn/README.md) or look up the [Reference](docs/documentalist/reference/README.md). The [Documentalist profile](.documentalist/import.json) maps those folders and the release notes to the three portal tabs. Use the profile values when importing or updating an existing GitHub source.
 
 ## Try it (Path A, ~30 seconds)
 
