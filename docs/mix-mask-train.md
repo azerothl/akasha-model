@@ -32,29 +32,50 @@ python scripts/train_mix_mask.py --data data/mix_synth --device cpu \
 (`majority_sensitivity_verdict`) sees ≥0.08 accuracy over majority **and** a
 ≥0.08 drop on `numbers_removed` or `numbers_perturbed` on that head.
 
-A CPU probe (120 Option A rows, 8 tiny epochs) moved **score** and **noul** when
-numbers were stripped (drops 0.57 / 0.21 on 14 test rows) but stayed within one
-example of the majority prior on baseline — **not** a publishable mix MASK.
-BERT/GPU and/or Option B labels are the next capacity/data steps, not a
-different protocol.
+A CPU probe (120 Option A rows, 8 tiny epochs) stayed within one example of the
+majority prior on baseline. A subsequent tiny CUDA trial (1,200 rows, 20 epochs,
+batch 12, seed 7) exceeded the prior by 1.7 / 4.0 / 2.9 percentage points on
+choice / score / noul, below the 8-point requirement.
 
-## GPU / BERT (optional, not required for the recipe)
+## Validated T8 BERT recipe
+
+Generate Option A with the default generator seed and audit the splits before
+training. Cache `bert-base-uncased` locally before enabling offline Hub mode.
 
 ```sh
-HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -m akasha_model.rlcd \
-  data/mix_synth/train.jsonl \
-  --validation data/mix_synth/validation.jsonl \
-  --encoder hf --hf-model bert-base-uncased --epochs 3 --batch-size 4 \
-  --device cuda --mix-compact-state --type-balance --target-mode one_hot \
-  --output runs/mix-mask-bert.pt
+python scripts/generate_mix_dataset.py --output data/mix_t8 --rows 1200
+python scripts/audit_mix_dataset.py --input data/mix_t8
+HF_HUB_OFFLINE=1 python -m akasha_model.rlcd data/mix_t8/train.jsonl \
+  --validation data/mix_t8/validation.jsonl --output runs/mix-mask-bert-t8-1200-seed7.pt \
+  --encoder hf --hf-model bert-base-uncased --max-len 256 --head-max-len 144 \
+  --option-max-len 24 --head-layers 1 --group-size 1 --batch-size 12 --epochs 6 \
+  --device cuda --seed 7 --mix-compact-state --mask-layout state_first \
+  --type-balance --target-mode one_hot --encoder-learning-rate 5e-5
+python scripts/evaluate_mix_number_sensitivity.py --data data/mix_t8 --device cuda \
+  --offline-hub --encoders rule_prior,majority_prior,mask:runs/mix-mask-bert-t8-1200-seed7.pt \
+  --output runs/mix-t8-bert.json
 ```
+
+Run the T8 judge on that report with `majority_sensitivity_verdict` from
+`akasha_model.mix`. The measured run used PyTorch 2.11.0+cu128 on an RTX 4080
+SUPER and 833 training, 193 validation and 174 held-out test sessions. The
+checkpoint was selected on validation loss. Each row has one question of each type.
+
+| Head | Majority accuracy | Original accuracy | Numbers removed | Numbers perturbed |
+|---|---:|---:|---:|---:|
+| Choice | 50.6% | 75.9% | 29.3% | 66.7% |
+| Score | 52.9% | 92.5% | 22.4% | 75.3% |
+| Noul | 46.6% | 100.0% | 53.4% | 86.8% |
+
+All three heads passed the existing T8 judge. This is a one-seed measurement
+of agreement with the synthetic Option A rules. Human annotation and listening
+quality remain separate validation targets under [#83](https://github.com/azerothl/akasha-model/issues/83).
+The measured weight file stays outside Git. Its SHA-256 is
+`d5c9490dddf5585ca17ca745555d2083dc8e0d2d0737de702b08e609b9b14bf`.
+See [weight provenance](licences-poids.md) before redistribution.
 
 ## ONNX / GGUF
 
-T10 ([#84](https://github.com/azerothl/akasha-model/issues/84)) waits on a T8
-checkpoint that passes the judge. Scaffolding:
-`scripts/export_mix_mask_onnx.py` (refuses `gate-tiny.pt` and non-sensitive
-T4 reports). The tiny `DecisionModel` graph **can** export when the optional
-`onnx` package is installed; that is not acceptance. GGUF is out of scope
-(not a llama.cpp LLM). Offline serving until T8 remains local `.pt`
-([path-b-offline.md](path-b-offline.md)).
+T10 ([#84](https://github.com/azerothl/akasha-model/issues/84)) retains local
+`.pt` for this BERT checkpoint. The decision and offline loading check are
+documented in [Path B offline](path-b-offline.md).

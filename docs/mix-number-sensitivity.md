@@ -6,6 +6,8 @@ Published measurements (no pass/fail thresholds):
 [`reports/mix_number_sensitivity_cpu.json`](../reports/mix_number_sensitivity_cpu.json),  
 [`reports/mix_number_sensitivity_cuda.json`](../reports/mix_number_sensitivity_cuda.json),  
 summary below and in [`reports/mix_number_sensitivity.md`](../reports/mix_number_sensitivity.md).
+The newer [T8 BERT recipe and results](mix-mask-train.md) use the same controls
+and an explicit acceptance threshold for the checkpoint.
 
 ## Controls
 

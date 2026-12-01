@@ -1,13 +1,15 @@
-# Path B hors ligne / embarquable (issue #62)
+# Path B hors ligne / embarquable (issues #62 et #84)
 
 ## Décision d’export
 
 | Format | Décision | Motif |
 |--------|----------|-------|
-| Torch `.pt` local | **Retenu** pour l’embarqué v1 | Checkpoint démo `examples/gate/checkpoints/gate-tiny.pt` et futurs poids maison ; chargement via `akasha_model.offline` |
-| ONNX / GGUF | **Toujours bloqué sur T8 (#82)** | Recette MASK mix : [`mix-mask-train.md`](mix-mask-train.md). Script d’export [`scripts/export_mix_mask_onnx.py`](../scripts/export_mix_mask_onnx.py) refuse `gate-tiny.pt` et tout checkpoint qui n’a pas passé le juge T4. Le graphe tiny MASK **peut** s’exporter si le paquet optionnel `onnx` est installé ; ce n’est pas l’acceptance T10. GGUF : hors sujet (pas un LLM llama.cpp). Servir en `.pt` local via `akasha_model.offline` jusqu’à un mix MASK publiable. |
+| Torch `.pt` local | **Retenu** pour les démos gate et mix | Le BERT de la [recette T8](mix-mask-train.md) franchit le seuil de sensibilité. Son chargement et son inférence ont été vérifiés avec les sockets bloqués et une copie de BERT en cache. |
+| ONNX / GGUF | **Export différé pour T10** | La chaîne ONNX doit encore vérifier la parité du tokenizer, du collator et des logits MASK sur les cardinalités variables, puis mesurer taille, latence et RSS sur l'hôte cible. Le scaffold ONNX reste réservé aux essais. GGUF nécessiterait un runtime compatible avec cette tête MASK personnalisée. |
 
-Cette décision est documentée pour l’acceptance « export **ou** décision de ne pas exporter ».
+Le `.pt` requiert PyTorch et Transformers pour le BERT mix. Il convient à
+l’hôte de référence avec ces dépendances et un modèle amont en cache. Le
+déploiement sans PyTorch attend une chaîne d’export validée.
 
 ## Chargement sans réseau
 
@@ -29,9 +31,15 @@ except ModelAbsentError as exc:
 `HF_HUB_OFFLINE` / `TRANSFORMERS_OFFLINE`. Les tests échouent si un accès
 réseau est tenté pendant le chargement.
 
-Tokenizer / encodeur : pour le tiny byte scorer, **aucun** tokenizer Hub — les
-poids et le code d’embedding sont locaux. Un futur BERT offline devra embarquer
-vocab + poids sur disque (jamais `from_pretrained` en ligne).
+Le tiny byte scorer charge ses poids et son code localement. Pour le BERT mix,
+fournir le cache local du modèle amont puis charger le `.pt` avec
+`akasha_model.load_any_checkpoint(path, torch.device("cpu"))` sous
+`deny_network()`. Cette voie résout le tokenizer et l’encodeur dans ce cache.
+Les mesures du checkpoint T8 sur Windows et Ryzen 7 9800X3D avec deux threads
+PyTorch sont de 447 MiB sur disque, 7,74 s de chargement initial et environ
+1 519 MiB de RSS après inférence. La médiane de 30 forwards échauffés vaut
+1,09 s pour une session de trois questions avec le batch déjà encodé. Cette
+mesure sur un poste partagé décrit le coût observé de la voie de référence.
 
 ## Message d’absence
 
