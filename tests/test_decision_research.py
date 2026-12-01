@@ -34,15 +34,15 @@ def test_choice_canonical_mapping_keeps_soft_targets_and_breaks_ties_by_name():
 
 
 def test_evidence_unicode_pointers_strict_types_and_missing_cases():
-    assert verify_evidence("𝄞 état 😊", TextEvidence(2, 6, "état"))
-    assert not verify_evidence("𝄞 état 😊", TextEvidence(3, 7, "état"))
+    assert verify_evidence("?? �tat ??", TextEvidence(2, 6, "�tat"))
+    assert not verify_evidence("?? �tat ??", TextEvidence(3, 7, "�tat"))
     assert not verify_evidence("", TextEvidence(0, 0, ""))
-    state = {"a/~": [{"é": False}]}
-    pointer = "/a~1~0/0/é"
+    state = {"a/~": [{"�": False}]}
+    pointer = "/a~1~0/0/�"
     assert verify_evidence(state, JsonEvidence(pointer, False))
     assert not verify_evidence(state, JsonEvidence(pointer, 0))
-    assert not verify_evidence(state, JsonEvidence("/a~1~0/00/é", False))
-    assert not verify_evidence(state, JsonEvidence("/a~1~0/1/é", False))
+    assert not verify_evidence(state, JsonEvidence("/a~1~0/00/�", False))
+    assert not verify_evidence(state, JsonEvidence("/a~1~0/1/�", False))
     assert not verify_evidence(state, JsonEvidence("/a~7", None))
     assert not verify_evidence(state, JsonEvidence("/missing", None))
     assert verify_evidence(state, JsonEvidence("", state))
@@ -136,3 +136,34 @@ def test_shared_state_scorer_encodes_state_once_and_isolates_questions(experimen
             assert isolated.probabilities[qid] == pytest.approx(combined.probabilities[qid], abs=1e-6)
     finally:
         hook.remove()
+
+
+def test_pointwise_reranking_keeps_query_with_a_truncated_passage(experiment_scripts):
+    torch = pytest.importorskip("torch")
+    from akasha_model.checkpoints import ARCH_MASK, ARCH_BYTE_MULTITASK
+    from akasha_model.decision import make_decision_model
+    from akasha_model.multitask import MultiQuestionTinyScorer
+    from benchmark_typed_gate import LocalScorer
+    from benchmark_typed_rerank import typed_rank
+
+    device = torch.device("cpu")
+    mask_cfg = {"width": 16, "encoder_layers": 1, "head_layers": 0, "max_len": 192,
+                "head_max_len": 112}
+    mask, tokenizer = make_decision_model(mask_cfg, device)
+    byte = MultiQuestionTinyScorer(width=16, context_tokens=128, question_tokens=96)
+    models = [(ARCH_MASK, mask, tokenizer, mask_cfg), (ARCH_BYTE_MULTITASK, byte, None,
+              {"context_tokens": 128, "question_tokens": 96})]
+    for architecture, model, tokenizer, config in models:
+        scorer = LocalScorer(SimpleNamespace(architecture=architecture, config=config, model=model,
+                                           tokenizer=tokenizer), device)
+        packed = []
+
+        def capture(rows):
+            batch = scorer.pack(rows)[0]
+            packed.append(batch["input_ids"] if architecture == ARCH_MASK else batch["noul"]["question_ids"])
+            return [SimpleNamespace(probabilities={"relevance": [0.5, 0.5]})], {}
+
+        candidate = [{"id": "long", "text": "A long passage. " * 1000}]
+        for query in ("files", "tasks"):
+            assert typed_rank(SimpleNamespace(run=capture), query, candidate, "noul") == [0.5]
+        assert not torch.equal(*packed)

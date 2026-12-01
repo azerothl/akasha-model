@@ -107,9 +107,9 @@ def typed_rank(scorer, query, candidates, kind):
             {"id": "relevance", "type": "choice", "options": options,
              "instructions": prompt, "label": 0}]}
         return scorer.run([row])[0][0].probabilities["relevance"]
-    rows = [{"context": {"query": query, "passage": item["text"]}, "questions": [
+    rows = [{"context": item["text"], "questions": [
         {"id": "relevance", "type": "noul", "label": 0,
-         "instructions": "Does the passage provide useful evidence for the query?"}]}
+         "instructions": f"Query: {query}\nDoes the passage provide useful evidence?"}]}
         for item in candidates]
     return [result.probabilities["relevance"][1] for result in scorer.run(rows)[0]]
 
@@ -185,7 +185,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not all(2 <= count <= 255 for count in args.pools) or min(args.threads, args.repetitions) < 1:
-        parser.error("pools must contain 2–255 candidates, and threads and repetitions must be positive")
+        parser.error("pools must contain 2-255 candidates, and threads and repetitions must be positive")
     torch.set_num_threads(args.threads)
     device = select_device(args.device)
     with deny_network():
