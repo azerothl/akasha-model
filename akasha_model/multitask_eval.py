@@ -171,12 +171,13 @@ def _summarise(store: dict[str, dict[str, list]], kind: str) -> dict[str, Any]:
 
 @torch.no_grad()
 def evaluate(model, path: str | Path, device: torch.device,
-             batch_size: int = 64, calibration: dict[str, float] | None = None) -> dict[str, Any]:
+             batch_size: int = 64, calibration: dict[str, float] | None = None,
+             *, context_tokens: int | None = None) -> dict[str, Any]:
     dataset = MultiQuestionDataset(path)
     loader = DataLoader(
         dataset, batch_size=batch_size, shuffle=False,
         collate_fn=MultiQuestionCollator(
-            model.context_position.num_embeddings,
+            model.context_position.num_embeddings if context_tokens is None else context_tokens,
             model.question_position.num_embeddings,
             384,
             model.max_score_levels,

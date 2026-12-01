@@ -15,6 +15,7 @@ Each option is scored at its ``[MASK]`` position.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any, Literal
 
 QTYPES = {"choice": 0, "score": 1, "noul": 2}
@@ -120,7 +121,7 @@ def _schema_pieces(
     order: list[int],
     head_max_len: int,
     option_max_len: int,
-) -> tuple[list[int], list[list[int]]]:
+) -> tuple[list[int], list[list[int]], list[int]]:
     """Tokenise question head and per-option segments (each starts with [MASK])."""
     mask_token = tokenizer.mask_token
     options = render_options(question)
@@ -129,19 +130,29 @@ def _schema_pieces(
         f"{question['t']} question: {instructions}", add_special_tokens=False,
     )["input_ids"]
     option_ids = []
+    option_lengths = []
     for index in order:
         text = " " + options[index].replace(mask_token, " ")
-        option_ids.append(
-            [tokenizer.mask_token_id]
-            + tokenizer(text, add_special_tokens=False)["input_ids"][:option_max_len]
-        )
+        tokens = tokenizer(text, add_special_tokens=False)["input_ids"]
+        option_lengths.append(len(tokens))
+        option_ids.append([tokenizer.mask_token_id] + tokens[:option_max_len])
     option_budget = head_max_len - sum(len(item) for item in option_ids)
     if option_budget < 16:
         per_option = max(4, (head_max_len - 16) // max(1, len(option_ids)))
         option_ids = [item[:per_option] for item in option_ids]
         option_budget = head_max_len - sum(len(item) for item in option_ids)
     head_ids = head_ids[: max(8, option_budget)]
-    return head_ids, option_ids
+    return head_ids, option_ids, option_lengths
+
+
+@dataclass
+class MaskSequence:
+    ids: list[int]
+    markers: list[int]
+    option_ends: list[int]
+    option_lengths: list[int]
+    state_length: int
+    state_kept: int
 
 
 def build_sequence(
@@ -156,11 +167,23 @@ def build_sequence(
     layout: str = DEFAULT_LAYOUT,
 ) -> tuple[list[int], list[int]]:
     """Tokenise one typed question. Returns ``(input_ids, mask_marker_positions)``."""
+    sequence = encode_mask_sequence(
+        tokenizer, state, question, max_len, head_max_len,
+        option_order, option_max_len, truncate_left, layout,
+    )
+    return sequence.ids, sequence.markers
+
+
+def encode_mask_sequence(
+    tokenizer, state, question, max_len, head_max_len, option_order,
+    option_max_len, truncate_left=False, layout=DEFAULT_LAYOUT,
+) -> MaskSequence:
+    """Return displayed marker positions and exclusive ends before separators."""
     if layout not in LAYOUTS:
         raise ValueError(f"layout must be one of {LAYOUTS}, got {layout!r}")
     options = render_options(question)
     order = option_order if option_order is not None else list(range(len(options)))
-    head_ids, option_ids = _schema_pieces(
+    head_ids, option_ids, option_lengths = _schema_pieces(
         tokenizer, question, order, head_max_len, option_max_len,
     )
     mask_token = tokenizer.mask_token
@@ -168,32 +191,21 @@ def build_sequence(
         serialize_state(state).replace(mask_token, " "), add_special_tokens=False,
     )["input_ids"]
 
+    room = max(0, max_len - len(head_ids) - sum(map(len, option_ids)) - 4)
+    clipped = state_ids[-room:] if truncate_left and room else state_ids[:room]
+    state_segment = clipped + [tokenizer.sep_token_id]
+    ids = [tokenizer.cls_token_id]
+    if layout == "state_first":
+        ids.extend(state_segment)
+    ids.extend(head_ids + [tokenizer.sep_token_id])
+    markers, ends = [], []
+    for option in option_ids:
+        if len(ids) < max_len:
+            markers.append(len(ids))
+            ends.append(min(max_len, len(ids) + len(option)))
+        ids.extend(option)
+    ids.append(tokenizer.sep_token_id)
     if layout == "schema_first":
-        ids = [tokenizer.cls_token_id] + head_ids + [tokenizer.sep_token_id]
-        markers = []
-        for option in option_ids:
-            markers.append(len(ids))
-            ids.extend(option)
-        ids.append(tokenizer.sep_token_id)
-        room = max(0, max_len - len(ids) - 1)
-        clipped = state_ids[-room:] if truncate_left else state_ids[:room]
-        ids = ids + clipped + [tokenizer.sep_token_id]
-    else:
-        # state_first: reserve room for schema + two SEPs after CLS/state.
-        schema_len = (
-            len(head_ids) + 1
-            + sum(len(item) for item in option_ids)
-            + 1
-        )
-        room = max(0, max_len - 1 - schema_len - 1)
-        clipped = state_ids[-room:] if truncate_left else state_ids[:room]
-        ids = [tokenizer.cls_token_id] + clipped + [tokenizer.sep_token_id]
-        ids.extend(head_ids)
-        ids.append(tokenizer.sep_token_id)
-        markers = []
-        for option in option_ids:
-            markers.append(len(ids))
-            ids.extend(option)
-        ids.append(tokenizer.sep_token_id)
-
-    return ids[:max_len], [marker for marker in markers if marker < max_len]
+        ids.extend(state_segment)
+    return MaskSequence(ids[:max_len], markers, ends, option_lengths,
+                        len(state_ids), len(clipped))
