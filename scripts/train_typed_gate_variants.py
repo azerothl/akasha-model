@@ -3,26 +3,26 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 from pathlib import Path
 from types import SimpleNamespace
 
-import torch
 import numpy as np
+import torch
+from benchmark_typed_gate import LocalScorer, fixtures, load_jsonl, quality, typed_quality, views
 from torch import nn
 from torch.utils.data import DataLoader
 
-from akasha_model.checkpoints import ARCH_BYTE_MULTITASK, ARCH_MASK
+from akasha_model.checkpoints import ARCH_BYTE_MULTITASK, ARCH_MASK, load_any_checkpoint
 from akasha_model.decision import MaskCollator, make_decision_model, save_decision_checkpoint
 from akasha_model.model import select_device
 from akasha_model.multitask import MultiQuestionCollator, MultiQuestionTinyScorer, validate_multi
 from akasha_model.multitask_train import run_epoch as run_byte
+from akasha_model.offline import deny_network
 from akasha_model.rlcd import run_epoch as run_mask
 from akasha_model.selective_risk import fit_and_audit
-
-from benchmark_typed_gate import LocalScorer, fixtures, quality, views
-
 
 MASK = {"encoder": "tiny", "width": 32, "encoder_layers": 1, "encoder_heads": 4,
         "head_layers": 1, "max_len": 384, "head_max_len": 160, "option_max_len": 32}
@@ -168,6 +168,76 @@ def experiment(args, device):
         print(f"completed seed {seed}", flush=True)
 
 
+def official_splits(directory, groups_per_stage):
+    groups_by_split = {}
+    seen = set()
+    for split in ("train", "validation", "test", "ood"):
+        rows = load_jsonl(directory / f"{split}.jsonl")
+        metadata = load_jsonl(directory / f"{split}.metadata.jsonl")
+        groups = {}
+        for row, meta in zip(rows, metadata, strict=True):
+            family = meta["family"]
+            if not isinstance(family, str) or not family:
+                raise ValueError(f"missing workflow family in {split}")
+            groups.setdefault(family, row)
+        if not groups or seen.intersection(groups):
+            raise ValueError("official train, validation, test and ood must contain disjoint families")
+        seen.update(groups)
+        order = sorted(groups)
+        random.Random(7).shuffle(order)
+        groups_by_split[split] = [groups[family] for family in order]
+    train = groups_by_split.pop("train")
+    if len(train) < 2 * groups_per_stage:
+        raise ValueError("insufficient official training families for warm-up and transfer")
+    return (train[:groups_per_stage], train[groups_per_stage:2 * groups_per_stage],
+            {name: rows[:groups_per_stage] for name, rows in groups_by_split.items()})
+
+
+def official_experiment(args, device):
+    base, transfer, splits = official_splits(args.official_data, args.families)
+    for row in (*base, *transfer):
+        for question in row["questions"]:
+            question.pop("target", None)
+    source = json.loads((args.official_data / "source_manifest.json").read_text(encoding="utf-8"))
+    report = {"protocol": "source-derived Akasha OS typed decisions", "source_commit": source["source_commit"],
+              "counts": {"warmup": len(base), "transfer": len(transfer),
+                         **{name: len(rows) for name, rows in splits.items()}},
+              "device": str(device), "batch_size": args.batch_size, "epochs": args.epochs,
+              "mask": MASK, "permutations": args.group_size, "teachers": {}, "seeds": {}}
+    distributions = []
+    for path in args.teacher:
+        with deny_network():
+            loaded = load_any_checkpoint(path, device)
+        scorer = LocalScorer(loaded, device)
+        distributions.append(predict(scorer, transfer, args.batch_size))
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+        report["teachers"][path.name] = {"sha256": digest.hexdigest(), "architecture": loaded.architecture,
+            **{name: typed_quality(rows, predict(scorer, rows, args.batch_size))
+               for name, rows in splits.items()},
+            "transfer": typed_quality(transfer, distributions[-1])}
+        del loaded, scorer
+    targets = distillation_rows(distributions, transfer)
+    for seed in args.seeds:
+        torch.manual_seed(seed)
+        initial, tokenizer = make_decision_model(MASK, device)
+        learn_mask(initial, tokenizer, base, device, args, seed)
+        results = report["seeds"][str(seed)] = {}
+        for name, rows, policy in (("hard", transfer, 0.0), ("distilled", targets, 0.0),
+                                   ("distilled_rlcd", targets, 1.0)):
+            torch.manual_seed(seed + 1)
+            student, _ = make_decision_model(MASK, device)
+            student.load_state_dict(initial.state_dict())
+            losses = learn_mask(student, tokenizer, rows, device, args, seed + 1, policy)
+            scorer = adapter(student, device, tokenizer)
+            results[name] = {"stage_two_losses": losses, **{split: typed_quality(
+                items, predict(scorer, items, args.batch_size)) for split, items in splits.items()}}
+        args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"completed seed {seed}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--families", type=int, default=64)
@@ -178,14 +248,27 @@ def main():
     parser.add_argument("--repeats", type=int, default=30)
     parser.add_argument("--seeds", type=int, nargs="+", default=[7, 17, 27])
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--official-data", type=Path)
+    parser.add_argument("--teacher", action="append", type=Path, default=[])
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if min(args.families, args.epochs, args.batch_size, args.threads, args.repeats) < 1 or args.group_size < 2:
         parser.error("budgets must be positive and group size at least 2")
+    if bool(args.official_data) != bool(args.teacher):
+        parser.error("supply --official-data together with at least one local --teacher")
+    if len({path.name for path in args.teacher}) != len(args.teacher) or any(
+            args.output.resolve() == path.resolve() for path in args.teacher):
+        parser.error("teacher names must be distinct and the output must not overwrite a teacher")
+    if args.official_data and args.output.resolve().parent == args.official_data.resolve():
+        parser.error("write the report outside the official data directory")
     torch.set_num_threads(args.threads)
     random.seed(0)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    experiment(args, select_device(args.device))
+    device = select_device(args.device)
+    if args.official_data:
+        official_experiment(args, device)
+    else:
+        experiment(args, device)
 
 
 if __name__ == "__main__":

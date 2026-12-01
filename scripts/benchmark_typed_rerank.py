@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import random
 import re
 from collections import Counter
 from pathlib import Path
 from time import perf_counter
-import json
 
 import numpy as np
 import torch
+from benchmark_typed_gate import LocalScorer, sync
 
 from akasha_model.checkpoints import load_any_checkpoint
 from akasha_model.model import select_device
 from akasha_model.offline import deny_network
-from benchmark_typed_gate import LocalScorer, sync
 
 
 def examples():
@@ -74,6 +74,11 @@ def load_queries(path):
         if any(type(item["relevance"]) is not int or not 0 <= item["relevance"] <= 10
                for item in candidates):
             raise ValueError("relevance must be an integer in [0, 10]")
+        qrels = row.get("qrels")
+        if qrels is not None and (not isinstance(qrels, dict) or
+                any(type(grade) is not int or not 0 <= grade <= 10 for grade in qrels.values()) or
+                any(qrels.get(item["id"], 0) != item["relevance"] for item in candidates)):
+            raise ValueError("qrels must match candidate grades and be integers in [0, 10]")
     return rows
 
 
@@ -82,7 +87,7 @@ def ndcg(ranked, relevant, cutoff=10):
         return sum((2 ** value - 1) / math.log2(index + 2)
                    for index, value in enumerate(values[:cutoff]))
     ideal = dcg(sorted(relevant.values(), reverse=True))
-    return dcg([relevant[item] for item in ranked]) / ideal if ideal else 0.0
+    return dcg([relevant.get(item, 0) for item in ranked]) / ideal if ideal else 0.0
 
 
 def bm25(query, candidates):
@@ -115,10 +120,10 @@ def typed_rank(scorer, query, candidates, kind):
 
 
 class CrossEncoder:
-    def __init__(self, path, device, index):
+    def __init__(self, path, device, index, max_length=512):
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-        self.device, self.index = device, index
+        self.device, self.index, self.max_length = device, index, max_length
         with deny_network():
             self.tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
             self.model = AutoModelForSequenceClassification.from_pretrained(
@@ -127,7 +132,8 @@ class CrossEncoder:
     @torch.inference_mode()
     def __call__(self, query, candidates):
         batch = self.tokenizer([query] * len(candidates), [item["text"] for item in candidates],
-                               padding=True, truncation=True, max_length=512, return_tensors="pt")
+                               padding=True, truncation=True, max_length=self.max_length,
+                               return_tensors="pt")
         logits = self.model(**batch.to(self.device)).logits
         if logits.shape[-1] == 1:
             return logits[:, 0].tolist()
@@ -146,7 +152,9 @@ def compare(rows, scorers, pools, device, repetitions):
                     candidates = row["candidates"][:pool]
                     if len(candidates) != pool:
                         continue
-                    relevant = {item["id"]: item["relevance"] for item in row["candidates"]}
+                    relevant = row.get("qrels")
+                    if relevant is None:
+                        relevant = {item["id"]: item["relevance"] for item in row["candidates"]}
                     if variant == "shuffled":
                         candidates = list(candidates)
                         random.Random(7 + index).shuffle(candidates)
@@ -177,6 +185,7 @@ def main():
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--data", type=Path)
     parser.add_argument("--cross-encoder", type=Path)
+    parser.add_argument("--cross-encoder-max-length", type=int, default=512)
     parser.add_argument("--positive-index", type=int, default=1)
     parser.add_argument("--pools", type=int, nargs="+", default=(4, 8, 12))
     parser.add_argument("--threads", type=int, default=2)
@@ -186,6 +195,11 @@ def main():
     args = parser.parse_args()
     if not all(2 <= count <= 255 for count in args.pools) or min(args.threads, args.repetitions) < 1:
         parser.error("pools must contain 2–255 candidates, and threads and repetitions must be positive")
+    if args.cross_encoder_max_length < 4:
+        parser.error("the cross-encoder length must leave room for pair special tokens")
+    if any(path is not None and path.resolve() == args.output.resolve()
+           for path in (args.data, args.checkpoint)):
+        parser.error("report must not overwrite the checkpoint or input data")
     torch.set_num_threads(args.threads)
     device = select_device(args.device)
     with deny_network():
@@ -196,11 +210,13 @@ def main():
                "noul": lambda query, candidates: typed_rank(scorer, query, candidates, "noul"),
                "choice": lambda query, candidates: typed_rank(scorer, query, candidates, "choice")}
     if args.cross_encoder:
-        scorers["cross_encoder"] = CrossEncoder(args.cross_encoder, device, args.positive_index)
+        scorers["cross_encoder"] = CrossEncoder(args.cross_encoder, device, args.positive_index,
+                                                args.cross_encoder_max_length)
     report = {"dataset": args.data.name if args.data else "synthetic support retrieval v1",
               "checkpoint": args.checkpoint.name, "device": str(device), "threads": args.threads,
               "results": compare(load_queries(args.data), scorers, args.pools, device, args.repetitions),
-              "cross_encoder": args.cross_encoder.name if args.cross_encoder else "unavailable"}
+              "cross_encoder": args.cross_encoder.name if args.cross_encoder else "unavailable",
+              "cross_encoder_max_length": args.cross_encoder_max_length if args.cross_encoder else None}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 

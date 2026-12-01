@@ -69,6 +69,46 @@ The synthetic export strips labels, includes request hashes and is used by
 from local gate time. Hindsight Flash 0.8B was not available locally, so this
 run measures the three local reference checkpoints.
 
+For a labeled and authorized Akasha OS replay, pass `--cohort FILE`. Keep the
+JSONL outside Git. Each row has these fields.
+
+| Field | Content |
+|---|---|
+| `id`, `group`, `split` | Unique pseudonymous request ID, workflow/session family, and `calibration` or `test` |
+| `workflow`, `lang` | Slice names such as `file-draft` and `fr` |
+| `context`, `questions` | Typed-decision JSONL with labels, using the `route`, `risk` and four Noul questions from `gate_questions_template` |
+| `catalog`, `tool`, `arguments` | Redacted Path A tool specs in the existing wire format and the original proposal |
+| `path_a_status`, `confirmation_given` | Recorded deterministic Path A status and confirmation flag |
+| `expected_ready` | Independent boolean reference label for accepting the original request |
+
+Keep related requests in the same group and preserve the original language.
+Route options match the captured catalog. Risk levels are `low`, `medium`,
+`high`. Use a consistent workflow and language vocabulary across both splits.
+The runner applies the recorded Path A veto before counting Path B acceptance.
+It checks for group overlap and reports unfiltered and thresholded counts by
+workflow and language. The view controls use original text, no context,
+reordered JSON and reversed Choice options. Language variants of a real
+request must be authored and grouped in the cohort. Preserve enough genuinely
+independent groups for the confidence bound to be meaningful.
+
+With a local snapshot and the optional `hindsight_decision` package from its
+`serving/` directory, convert those same exported requests into predictions.
+Use the same cohort file and settings when importing the results.
+
+```sh
+python scripts/replay_hindsight_decisions.py --model /path/to/hs-decide-1-flash \
+  --requests runs/typed-gate-requests.jsonl --output runs/hindsight-flash.jsonl --device cuda
+python scripts/benchmark_typed_gate.py --families 64 \
+  --external-predictions runs/hindsight-flash.jsonl --output runs/hindsight-gate-report.json
+```
+
+The adapter restores Choice and Score order from the original question and
+uses the positive Noul probability to reconstruct both options. It measures
+the local inference call and sends no requests to a remote service. A test
+double verifies the wire conversion. A measured Hindsight comparison needs
+the upstream weights and runtime. A representative threshold audit needs a
+separate cohort of authorized, independently labeled traces.
+
 Sources: [DeciForm](https://arxiv.org/abs/2611.29340),
 [audit of calibrated decisions](https://arxiv.org/abs/2610.36311),
 [Hindsight Flash model card](https://huggingface.co/hindsight-ai/hs-decide-1-flash).
@@ -123,6 +163,49 @@ Sources: [LightDecision-1](https://arxiv.org/abs/2611.37375),
 [Narrow Decision Models](https://arxiv.org/abs/2610.25553),
 [GLiDE](https://arxiv.org/abs/2611.26509).
 
+### Transfer with a stronger Akasha OS teacher
+
+Use the source-derived v4 split files and their matching metadata. This run
+uses the local calibrated byte checkpoint trained on the v4 training partition.
+The teacher supplies probabilities only to the transfer portion of that same
+partition. Warm-up and transfer each use 192 separate training families.
+Validation and test use 192 families each, and the OOD set uses all 48
+reserved families, one row per family in every stage. The split check covers
+each complete input before sampling. The three seeds keep the same examples,
+permutation groups, ordinal levels, training epochs and student initialization
+within a seed. Only the stage-two objective changes.
+
+```sh
+python scripts/train_typed_gate_variants.py --official-data data/akasha_os_multi_v4 \
+  --teacher runs/akasha_os_multi_v4_targeted_strong64_calibrated.pt \
+  --families 192 --epochs 3 --batch-size 16 --device cuda \
+  --output runs/typed-akasha-v4-transfer.json
+```
+
+On test and OOD the teacher scored 98.4% and 72.9% Choice, 88.5% and
+87.5% Score, and 83.7% and 81.0% Noul. The student reports below are means
+over the three seeds. The JSON also includes the validation results, the
+other per-type Brier/NLL values, and the exact teacher hash.
+
+| Stage-two objective | Test Choice | OOD Choice | Test Noul Brier / NLL | OOD Noul Brier / NLL |
+|---|---:|---:|---:|---:|
+| Hard labels | 7.6% | 4.9% | 0.414 / 0.606 | 0.398 / 0.591 |
+| Teacher probabilities | 8.0% | 4.9% | 0.415 / 0.607 | 0.405 / 0.597 |
+| Teacher probabilities plus RLCD policy term | 9.9% | 9.7% | 0.329 / 0.509 | 0.306 / 0.483 |
+
+OOD Choice sample standard deviations across seeds were 1.2, 1.2 and 4.8
+percentage points. Test Score accuracy was 47.4% and OOD Score accuracy was
+75.0% in each arm. The policy term improved Noul probability scores in this
+small experiment. Choice remained close to or below the 10% uniform guess
+rate, so the results are insufficient for adoption. The v4 examples have no
+captured Path A decision. Coverage at fixed risk comes from the separate
+synthetic gate ablation and the trace replay protocol above.
+
+The source manifest identifies [Akasha OS `d74e11c`](https://github.com/azerothl/akasha-os/tree/d74e11caf8415327dbf91c659a1403836f798300)
+under AGPL-3.0. The byte architecture and student code are from this MIT
+repository. Teacher weights, source-derived inputs and output distributions
+remain local.
+
 ## Evidence references
 
 `akasha_model.evidence` can add verified citations to a host response. Pass
@@ -173,3 +256,44 @@ dedicated public evaluation before deploying either approach. The public
 corpus and trained cross-encoder were unavailable in this run.
 
 Source: [Decision Models as Rerankers](https://arxiv.org/abs/2611.35121).
+
+### Public Cranfield evaluation
+
+Extract the original [Cranfield collection](https://ir.dcs.gla.ac.uk/resources/test_collections/cran/)
+under `data/cranfield/`, with files `cran.all`, `cran.qry` and `cranqrel`.
+Build pools offline and use a local `bert-base-uncased` snapshot to fit the
+dedicated reference. The reference fits the last encoder layer, pooler and
+binary relevance head for one epoch. The 150 training and 75 test queries
+are disjoint. Both sets retrieve from the same collection of 1,400 abstracts.
+
+```sh
+python scripts/prepare_cranfield.py --input data/cranfield --output runs/cranfield/pools
+python scripts/train_rerank_reference.py --encoder /path/to/bert-base-uncased \
+  --train runs/cranfield/pools/cranfield-train.jsonl \
+  --test runs/cranfield/pools/cranfield-test.jsonl \
+  --output runs/cranfield/cross-encoder --device cuda --batch-size 32
+python scripts/benchmark_typed_rerank.py --checkpoint runs/akasha-rlcd-bert.pt \
+  --data runs/cranfield/pools/cranfield-test.jsonl \
+  --cross-encoder runs/cranfield/cross-encoder --cross-encoder-max-length 256 \
+  --device cuda --output runs/cranfield/benchmark.json
+```
+
+The upstream graded judgments (1 to 4, with -1 mapped to 0) set the ideal
+DCG, including relevant abstracts outside the retrieval pool. The initial
+rank uses corpus-wide BM25. The BM25 reranker recomputes document frequencies
+inside each candidate pool. Larger pools contained a positive for 52, 63 and
+65 of the 75 test queries. Unjudged passages count as non-relevant.
+
+| Pool | Input rank | Pool BM25 | Noul | Choice | Dedicated BERT pair classifier |
+|---:|---:|---:|---:|---:|---:|
+| 4 | 0.196 | 0.195 | 0.186 | 0.193 | 0.203 |
+| 8 | 0.264 | 0.237 | 0.233 | 0.261 | 0.280 |
+| 12 | 0.277 | 0.215 | 0.187 | 0.203 | 0.286 |
+
+At 12 candidates, seeded shuffling changed Choice from 0.203 to 0.196.
+The pointwise Noul and dedicated classifier retained their nDCG. On the RTX
+4080 SUPER with three repetitions per request, p95 at 12 candidates was about
+57.3 ms for Noul, 19.5 ms for Choice and 37.3 ms for the dedicated classifier.
+These are measurements on English aeronautics abstracts with one locally
+trained cross-encoder and no tuning on the test queries. Model weights,
+corpus files and raw reports stay outside Git.

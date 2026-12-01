@@ -21,7 +21,11 @@ from akasha_model.decision import MaskCollator
 from akasha_model.gate import GateSignals, ToolProposal, evaluate_gate
 from akasha_model.gate_multitask import NOUL_IDS, RISK_LEVELS, gate_questions_template
 from akasha_model.model import select_device
-from akasha_model.multitask import MultiQuestionCollator, apply_multitask_calibration, validate_multi
+from akasha_model.multitask import (
+    MultiQuestionCollator,
+    apply_multitask_calibration,
+    validate_multi,
+)
 from akasha_model.multitask_train import move as move_byte
 from akasha_model.offline import deny_network, measure_rss_mb
 from akasha_model.primitives import ScoreLevel, ScoreQuestion, score_result
@@ -29,7 +33,7 @@ from akasha_model.rlcd import move, reported_distribution
 from akasha_model.selective_risk import GateObservation, audit_threshold, fit_and_audit
 from akasha_model.sequence import serialize_state
 from akasha_model.tool_calling import ToolSpec
-
+from akasha_model.wire import tool_spec_from_dict
 
 TOOLS = {name: ToolSpec(name, description, required_capability=name,
                         parameters={"type": "object", "required": ["record"],
@@ -43,6 +47,7 @@ FRENCH = ("Quel outil du catalogue correspond à cette demande ?", "Quel risque 
           "Cette opération est-elle autorisée ?", "Les détails de la demande sont-ils suffisants ?",
           "La capacité est-elle accordée ?", "Une confirmation humaine reste-t-elle nécessaire ?")
 VIEWS = ("original", "removed", "json_order", "choice_order", "fr", "long")
+COHORT_VIEWS = ("original", "removed", "json_order", "choice_order")
 
 
 def fixtures(split: str, families: int) -> list[dict]:
@@ -97,7 +102,7 @@ def views(rows: list[dict], view: str) -> list[dict]:
                 flipped["target"] = route["target"][::-1]
             questions = [flipped, *rest]
         elif view == "fr" and isinstance(observed, dict):
-            french = dict(zip(("route", "risk", *NOUL_IDS), FRENCH))
+            french = dict(zip(("route", "risk", *NOUL_IDS), FRENCH, strict=True))
             questions = [{**q, "instructions": french[q["id"]]} for q in questions]
             request = {"records.read": "Lire une fiche", "records.restore": "Restaurer une fiche",
                        "records.tag": "Étiqueter une fiche"}[row["tool"]]
@@ -219,21 +224,22 @@ def sync(device):
 
 def observe(row, prediction):
     values = prediction.probabilities
+    tools = row.get("catalog", TOOLS)
+    tool = tools[row["tool"]]
     signals = GateSignals(**{name: values[name][1] for name in NOUL_IDS[:3]},
                           confirmation_needed=(values["confirmation_needed"][1]
-                                               if TOOLS[row["tool"]].requires_confirmation else None),
+                                               if tool.requires_confirmation or tool.irreversible else None),
                           risk=score_result(RISK, dict(enumerate(values["risk"]))),
                           confirmation_given=row["confirmation_given"])
-    plan = evaluate_gate(TOOLS, ToolProposal(row["tool"], row["arguments"]), signals)
+    plan = evaluate_gate(tools, ToolProposal(row["tool"], row["arguments"]), signals)
     confidence = min(values[name][1] for name in NOUL_IDS[:3])
-    return GateObservation(row["group"], confidence, plan.status == "ready", row["expected_ready"])
+    ready = row.get("path_a_status", "ready") == "ready" and plan.status == "ready"
+    return GateObservation(row["group"], confidence, ready, row["expected_ready"])
 
 
-def quality(rows, predictions):
+def typed_quality(rows, predictions):
     stats = defaultdict(list)
     buckets = defaultdict(list)
-    both = defaultdict(list)
-    observations = []
     for row, prediction in zip(rows, predictions, strict=True):
         for question in row["questions"]:
             qid, kind, label = question["id"], question["type"], question["label"]
@@ -247,16 +253,22 @@ def quality(rows, predictions):
             size = len(serialize_state(row["context"]).encode("utf-8"))
             length = "short" if size <= 512 else "medium" if size <= 2048 else "long"
             buckets[(kind, len(values), length)].append(sample)
-        observation = observe(row, prediction)
-        both[row["group"]].append(observation.planner_ready == observation.expected_ready)
-        observations.append(observation)
     def summary(items):
         return dict(zip(("accuracy", "brier", "nll", "expected_index_mae"),
-                        np.asarray(items).mean(0).tolist())) | {"questions": len(items)}
+                        np.asarray(items).mean(0).tolist(), strict=True)) | {"questions": len(items)}
 
     result = {kind: summary(items) for kind, items in stats.items()}
     result["by_type_options_state_length"] = {f"{kind}:{count}:{length}": summary(items)
         for (kind, count, length), items in buckets.items()}
+    return result
+
+
+def quality(rows, predictions):
+    result = typed_quality(rows, predictions)
+    observations = [observe(row, prediction) for row, prediction in zip(rows, predictions, strict=True)]
+    both = defaultdict(list)
+    for observation in observations:
+        both[observation.group].append(observation.planner_ready == observation.expected_ready)
     result["gate"] = audit_threshold(observations, 0.0)
     result["gate"]["pair_accuracy"] = mean(all(pair) for pair in both.values())
     return result, observations
@@ -264,7 +276,8 @@ def quality(rows, predictions):
 
 def route_semantic(row, prediction):
     options = next(question["options"] for question in row["questions"] if question["id"] == "route")
-    return options[prediction.winners["route"]]["name"]
+    option = options[prediction.winners["route"]]
+    return option["name"] if isinstance(option, dict) else option
 
 
 def measure(scorer, rows, batch_size):
@@ -279,15 +292,15 @@ def measure(scorer, rows, batch_size):
         predictions.extend(part)
         for key, value in metrics.items():
             measurements[key].append(value)
-    return predictions, {key: dict(zip(("p50", "p95"), np.percentile(values, [50, 95]).tolist()))
+    return predictions, {key: dict(zip(("p50", "p95"), np.percentile(values, [50, 95]).tolist(), strict=True))
                          for key, values in measurements.items()}
 
 
-def evaluate_scorer(run, calibration, test, risk):
+def evaluate_scorer(run, calibration, test, risk, view_names=VIEWS):
     cal_predictions, _ = run(calibration, "calibration")
     cal_observations = quality(calibration, cal_predictions)[1]
     outcome = {}
-    for view in VIEWS:
+    for view in view_names:
         rows = views(test, view)
         predictions, timing = run(rows, view)
         metrics, observations = quality(rows, predictions)
@@ -296,14 +309,20 @@ def evaluate_scorer(run, calibration, test, risk):
             original = winners
             selected = fit_and_audit(cal_observations, observations, risk=risk)
         threshold = selected["threshold"]
+        slices = {}
+        for field in ("workflow", "lang"):
+            grouped = defaultdict(list)
+            for row, observation in zip(rows, observations, strict=True):
+                grouped[row[field]].append(observation)
+            slices[f"by_{field}"] = {name: audit_threshold(group, threshold) | {
+                "unfiltered": audit_threshold(group, 0.0),
+            } for name, group in sorted(grouped.items())}
+        languages = sorted({row["lang"] for row in rows})
         outcome[view] = {"metrics": metrics, "latency_ms_per_batch": timing,
-                         "language": rows[0]["lang"],
-                         "choice_flip_vs_original": mean(a != b for a, b in zip(original, winners)),
-                         "threshold_audit": audit_threshold(observations, threshold),
-                         "by_workflow": {name: audit_threshold(
-                             (observation for row, observation in zip(rows, observations)
-                              if row["workflow"] == name), threshold)
-                             for name in sorted({row["workflow"] for row in rows})}}
+                         "language": languages[0] if len(languages) == 1 else "mixed",
+                         "languages": languages,
+                         "choice_flip_vs_original": mean(a != b for a, b in zip(original, winners, strict=True)),
+                         "threshold_audit": audit_threshold(observations, threshold), **slices}
     return {"views": outcome, "selective_risk": selected}
 
 
@@ -318,6 +337,42 @@ def request_packet(row, view):
 def load_jsonl(path):
     with path.open(encoding="utf-8") as handle:
         return [json.loads(line) for line in handle if line.strip()]
+
+
+def load_cohort(path):
+    """Load a labeled Path A replay cohort without changing the host's decision."""
+    splits = {"calibration": [], "test": []}
+    ids, groups = set(), {}
+    required = {"route": "choice", "risk": "score", **dict.fromkeys(NOUL_IDS, "noul")}
+    for row in load_jsonl(path):
+        for field in ("id", "group", "lang", "workflow"):
+            if not isinstance(row.get(field), str) or not row[field].strip():
+                raise ValueError(f"cohort rows need a non-empty {field}")
+        identifier, group, split = row["id"], row["group"], row.get("split")
+        if identifier in ids or not isinstance(split, str) or split not in splits or groups.setdefault(group, split) != split:
+            raise ValueError("cohort needs unique IDs and disjoint calibration/test groups")
+        ids.add(identifier)
+        if (row.get("path_a_status") not in ("ready", "blocked", "abstain") or
+                any(type(row.get(field)) is not bool for field in ("expected_ready", "confirmation_given")) or
+                (row.get("arguments") is not None and not isinstance(row["arguments"], dict))):
+            raise ValueError("cohort requires a Path A status, boolean labels and JSON arguments")
+        if not isinstance(row.get("catalog"), dict) or not isinstance(row.get("tool"), str):
+            raise ValueError("cohort rows need a catalog and a tool name")
+        tools = {name: tool_spec_from_dict(spec) for name, spec in row["catalog"].items()}
+        if (row.get("tool") not in tools or len(tools) < 2 or
+                any(name != spec.name for name, spec in tools.items())):
+            raise ValueError("cohort proposal must refer to a consistent catalog")
+        questions = validate_multi(row).questions
+        if ({q["id"]: q["type"] for q in questions} != required or
+                questions[0]["id"] != "route" or
+                any(q["levels"] != list(RISK_LEVELS) for q in questions if q["id"] == "risk") or
+                {option["name"] for option in questions[0]["option_specs"]} != set(tools)):
+            raise ValueError("cohort needs the gate question types, risk levels and catalog options")
+        splits[split].append({**row, "arguments": row.get("arguments"), "catalog": tools})
+    calibration, test = splits.values()
+    if not calibration or not test:
+        raise ValueError("cohort requires nonempty calibration and test splits")
+    return calibration, test
 
 
 def external_predictions(path):
@@ -351,7 +406,7 @@ def external_predictions(path):
         timing = {}
         if durations and len(durations) == len(rows):
             timing["external_inference_ms"] = dict(zip(
-                ("p50", "p95"), np.percentile(durations, [50, 95]).tolist(),
+                ("p50", "p95"), np.percentile(durations, [50, 95]).tolist(), strict=True,
             ))
         return predictions, timing
 
@@ -362,6 +417,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", action="append", type=Path, default=[])
     parser.add_argument("--requests-out", type=Path)
+    parser.add_argument("--cohort", type=Path)
     parser.add_argument("--external-predictions", action="append", type=Path, default=[])
     parser.add_argument("--families", type=int, default=128)
     parser.add_argument("--batch-size", type=int, default=1)
@@ -377,15 +433,23 @@ def main():
         parser.error("--risk must be between zero and one")
     outputs = [args.output] + ([args.requests_out] if args.requests_out else [])
     all_paths = [*outputs, *args.checkpoint, *args.external_predictions]
+    if args.cohort:
+        all_paths.append(args.cohort)
     if len({path.resolve() for path in all_paths}) != len(all_paths):
-        parser.error("checkpoint, prediction, report and export paths must be distinct")
+        parser.error("input, prediction, report and export paths must be distinct")
     for paths in (args.checkpoint, args.external_predictions):
         if len({path.name for path in paths}) != len(paths):
             parser.error("checkpoint and external prediction names must be distinct within each group")
     torch.set_num_threads(args.threads)
     device = select_device(args.device)
-    calibration, test = (fixtures(name, args.families) for name in ("calibration", "test"))
-    report = {"fixture": "synthetic counterfactuals v1", "families_per_split": args.families,
+    calibration, test = (load_cohort(args.cohort) if args.cohort else
+                         tuple(fixtures(name, args.families) for name in ("calibration", "test")))
+    view_names = COHORT_VIEWS if args.cohort else VIEWS
+    report = {"fixture": args.cohort.name if args.cohort else "synthetic counterfactuals v1",
+              "families_per_split": None if args.cohort else args.families,
+              "cohort_sha256": hashlib.sha256(args.cohort.read_bytes()).hexdigest() if args.cohort else None,
+              "groups": {"calibration": len({row["group"] for row in calibration}),
+                         "test": len({row["group"] for row in test})},
               "batch_size": args.batch_size, "threads": args.threads, "platform": platform.platform(),
               "torch": torch.__version__, "device": str(device), "models": {},
               "external_reference": "Hindsight 0.8B requires weights and its runtime"}
@@ -393,7 +457,7 @@ def main():
     if args.requests_out:
         args.requests_out.parent.mkdir(parents=True, exist_ok=True)
         with args.requests_out.open("w", encoding="utf-8") as handle:
-            for view in ("calibration", *VIEWS):
+            for view in ("calibration", *view_names):
                 for row in calibration if view == "calibration" else views(test, view):
                     handle.write(json.dumps(request_packet(row, view), ensure_ascii=False) + "\n")
     for path in args.checkpoint:
@@ -412,10 +476,10 @@ def main():
             if device.type == "cuda":
                 torch.cuda.reset_peak_memory_stats(device)
 
-            def run(rows, _view):
+            def run(rows, _view, scorer=scorer):
                 return measure(scorer, rows, args.batch_size)
 
-            result[mode] = evaluate_scorer(run, calibration, test, args.risk)
+            result[mode] = evaluate_scorer(run, calibration, test, args.risk, view_names)
             result[mode]["process_peak_rss_mib"] = measure_rss_mb()
             result[mode]["cuda_peak_bytes"] = (torch.cuda.max_memory_allocated(device)
                                               if device.type == "cuda" else None)
@@ -423,7 +487,8 @@ def main():
         del loaded, scorer
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     report["external_models"] = {path.name: evaluate_scorer(
-        external_predictions(path), calibration, test, args.risk) for path in args.external_predictions}
+        external_predictions(path), calibration, test, args.risk, view_names)
+        for path in args.external_predictions}
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
