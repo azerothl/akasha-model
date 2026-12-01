@@ -7,16 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
 ### Added
 
+- Local Python and JSONL batch inference for Choice, Score and Noul
+  (`akasha-decide`), with optional canonical Choice, explicit uncertainty and
+  verified evidence from the original input.
+- Bounded reuse of byte checkpoint state encodings, an opt-in local
+  cross-encoder reranker and a typed static-capture profile (#107–#112).
+  See [the typed decision guide](docs/typed-decision-api.md).
+- Reproducible typed decision benchmarks, path veto replay and risk–coverage
+  analysis, Cranfield passage reranking and a held-out RLCD transfer study
+  (#98–#106).
+- Documented offline `.pt` deployment for the number-sensitive BERT MASK mix
+  candidate evaluated on synthetic Option A sessions (#82, #84).
 - Mix MASK T8 training recipe (`scripts/train_mix_mask.py`, `--mix-compact-state`,
   [`docs/mix-mask-train.md`](docs/mix-mask-train.md)): compact dB/LUFS state so
   tiny MASK can see numbers; T4 judge vs majority prior. Weights stay in `runs/`.
   `gate-tiny.pt` is explicitly not a mix checkpoint (#82).
 - Mix Option B import pipeline (human labels schema, anti-leak audit, no audio,
   no invented annotator rows) (#83).
-- ONNX export scaffold `scripts/export_mix_mask_onnx.py` that waits on a
-  number-sensitive mix MASK (#84).
+- ONNX export scaffold `scripts/export_mix_mask_onnx.py` for future mix
+  checkpoint evaluation (#84).
 - Unified checkpoint factory (`akasha_model.checkpoints`, `load_any_checkpoint`)
   with versioned architecture/capability metadata for the MASK, single-choice
   and byte-multitask families; legacy checkpoints are auto-detected and unknown
@@ -144,5 +157,7 @@ akasha-model @ git+https://github.com/azerothl/akasha-model.git@v0.2.0
 - [docs/using-the-tool-gate.md](docs/using-the-tool-gate.md)
 - [examples/gate/README.md](examples/gate/README.md)
 
+[Unreleased]: https://github.com/azerothl/akasha-model/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/azerothl/akasha-model/releases/tag/v0.4.0
 [0.3.0]: https://github.com/azerothl/akasha-model/releases/tag/v0.3.0
 [0.2.0]: https://github.com/azerothl/akasha-model/releases/tag/v0.2.0

@@ -97,7 +97,7 @@ from .checkpoints import (
     stamp_payload,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 # Symbols that require the optional torch stack. Resolved via __getattr__.
 _TORCH_EXPORTS = {
