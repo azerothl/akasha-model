@@ -15,7 +15,7 @@ try:
 except ImportError:
     load_dataset = None
 
-from .decision import MaskCollator, load_decision_checkpoint
+from .decision import MaskCollator, decision_logits, load_decision_checkpoint
 from .model import select_device
 from .multitask import validate_multi
 from .multitask_eval import _ece, _mean
@@ -180,17 +180,12 @@ def evaluate_typed_records(
     model.eval()
     for start in range(0, len(examples), batch_size):
         chunk = examples[start:start + batch_size]
-        batch = {
-            name: value.to(device) if isinstance(value, torch.Tensor) else value
-            for name, value in collator(chunk).items()
-        }
-        logits = model(
-            batch["input_ids"], batch["attention_mask"],
-            batch["marker_pos"], batch["marker_mask"], batch["qtype"],
-        )
+        batch = collator(chunk)
+        device_batch = {name: value.to(device) for name, value in batch.items()}
+        logits = decision_logits(model, device_batch)
         reported = torch.softmax(
-            logits.masked_fill(~batch["marker_mask"], torch.finfo(logits.dtype).min), -1,
-        )
+            logits.masked_fill(~device_batch["marker_mask"], torch.finfo(logits.dtype).min), -1,
+        ).cpu().numpy()
         index = 0
         for state_offset, example in enumerate(chunk):
             for question in example.questions:
@@ -198,19 +193,25 @@ def evaluate_typed_records(
                 orderings = collator._orders(count, state_offset)
                 aligned = []
                 for order in orderings:
-                    probabilities = reported[index, :count].cpu().numpy()
+                    probabilities = reported[index, :count]
                     canonical = np.empty(count, dtype=np.float64)
                     canonical[order] = probabilities
                     aligned.append(canonical)
                     index += 1
                 predicted = aligned[0]
-                target = batch["target"][index - permutations, :count].cpu().numpy()
+                canonical_row = index - permutations
+                target = batch["target"][canonical_row, :count].numpy()
                 qtype = int(batch["qtype"][index - permutations])
                 kind = {0: "choice", 1: "score", 2: "noul"}[qtype]
                 record = {
                     "row_index": start + state_offset,
                     "question_id": question["id"],
                     "kind": kind,
+                    "cardinality": count,
+                    "token_budget": dict(zip(
+                        ("state_total", "state_kept", "option_total", "option_kept"),
+                        batch["token_budget"][canonical_row].tolist(),
+                    )),
                     "correct": int(predicted.argmax() == target.argmax()),
                     "label_correct": int(predicted.argmax() == int(batch["label"][index - permutations])),
                     "soft": float((predicted * target).sum()),

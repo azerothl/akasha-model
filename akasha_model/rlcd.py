@@ -11,6 +11,7 @@ from torch.utils.data import DataLoader
 
 from .decision import (
     MaskCollator,
+    decision_logits,
     load_decision_checkpoint,
     make_decision_model,
     save_decision_checkpoint,
@@ -92,10 +93,7 @@ def run_epoch(model, loader, device, optimiser, args) -> dict[str, float]:
     for host_batch in loader:
         batch = move(host_batch, device)
         with torch.set_grad_enabled(training):
-            logits = model(
-                batch["input_ids"], batch["attention_mask"],
-                batch["marker_pos"], batch["marker_mask"], batch["qtype"],
-            )
+            logits = decision_logits(model, batch)
             losses = grpo_loss(
                 logits, batch, args.spherical_weight, args.ranked_weight, args.policy_weight,
                 type_balance=args.type_balance,
@@ -138,9 +136,9 @@ def main() -> None:
     parser.add_argument("--encoder-layers", type=int, default=2)
     parser.add_argument("--encoder-heads", type=int, default=4)
     parser.add_argument("--head-layers", type=int, default=2)
-    parser.add_argument("--max-len", type=int, default=768)
-    parser.add_argument("--head-max-len", type=int, default=384)
-    parser.add_argument("--option-max-len", type=int, default=48)
+    parser.add_argument("--max-len", type=int)
+    parser.add_argument("--head-max-len", type=int)
+    parser.add_argument("--option-max-len", type=int)
     parser.add_argument("--group-size", type=int, default=4)
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=8)
@@ -169,6 +167,10 @@ def main() -> None:
         help="when --mask-layout=mix, probability of state_first (rest schema_first)",
     )
     parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--option-pooling", choices=("marker", "marker_span_mean"),
+                        help="MASK representation to score (default: marker)")
+    parser.add_argument("--activation-checkpointing", action="store_true",
+                        help="recompute transformer layers in backward to reduce memory")
     parser.add_argument("--device", choices=("auto", "cpu", "mps", "cuda"), default="auto")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument(
@@ -191,10 +193,11 @@ def main() -> None:
         "encoder_layers": args.encoder_layers,
         "encoder_heads": args.encoder_heads,
         "head_layers": args.head_layers,
-        "max_len": args.max_len,
-        "head_max_len": args.head_max_len,
-        "option_max_len": args.option_max_len,
+        "max_len": args.max_len if args.max_len is not None else (768 if args.encoder == "tiny" else 512),
+        "head_max_len": args.head_max_len if args.head_max_len is not None else 384,
+        "option_max_len": args.option_max_len if args.option_max_len is not None else 48,
         "dropout": args.dropout,
+        "option_pooling": args.option_pooling or "marker",
         "policy_weight": args.policy_weight,
         "type_balance": args.type_balance,
         "mask_layout": args.mask_layout,
@@ -205,6 +208,17 @@ def main() -> None:
     if args.init:
         model, tokenizer, config = load_decision_checkpoint(args.init, device)
         config = dict(config)
+        if args.option_pooling is not None:
+            model.option_pooling = args.option_pooling
+        config["option_pooling"] = model.option_pooling
+        if args.max_len is not None:
+            if config.get("encoder", "tiny") == "tiny":
+                config["encoder_max_len"] = model.encoder.max_len
+            config["max_len"] = args.max_len
+        for key in ("head_max_len", "option_max_len"):
+            value = getattr(args, key)
+            if value is not None:
+                config[key] = value
         config.update(
             policy_weight=args.policy_weight, type_balance=args.type_balance,
             target_mode=args.target_mode, mask_layout=args.mask_layout,
@@ -214,9 +228,24 @@ def main() -> None:
     else:
         model, tokenizer = make_decision_model(config, device)
         config["target_mode"] = args.target_mode
+    # Resuming training invalidates held-out temperature estimates.
+    model.set_temperature([1.0, 1.0, 1.0])
+    config["temperature"] = [1.0, 1.0, 1.0]
+    max_len = config.get("max_len", 768)
+    head_max_len = config.get("head_max_len", 384)
+    option_max_len = config.get("option_max_len", 48)
+    backbone_limit = getattr(model.encoder, "max_len", None)
+    if backbone_limit is None:
+        backbone_limit = getattr(model.encoder.config, "max_position_embeddings", None)
+    if max_len < 1 or (backbone_limit is not None and max_len > backbone_limit):
+        parser.error(f"max_len={max_len} is outside the backbone limit ({backbone_limit})")
+    if head_max_len < 1 or option_max_len < 1:
+        parser.error("--head-max-len and --option-max-len must be positive")
+    if args.activation_checkpointing:
+        model.enable_activation_checkpointing()
     compact = bool(config.get("mix_compact_state"))
     collator = MaskCollator(
-        tokenizer, args.max_len, args.head_max_len, args.option_max_len,
+        tokenizer, max_len, head_max_len, option_max_len,
         args.group_size, args.seed, args.target_mode,
         layout=args.mask_layout,
         layout_mix=args.layout_mix if args.mask_layout == "mix" else 0.0,
@@ -232,7 +261,7 @@ def main() -> None:
     validation_loader = DataLoader(
         MultiQuestionDataset(args.validation), batch_size=args.batch_size,
         collate_fn=MaskCollator(
-            tokenizer, args.max_len, args.head_max_len, args.option_max_len,
+            tokenizer, max_len, head_max_len, option_max_len,
             1, args.seed, args.target_mode, layout=eval_layout,
             mix_compact_state=compact,
         ),
@@ -245,7 +274,8 @@ def main() -> None:
             validation_metrics = run_epoch(model, validation_loader, device, None, args)
         if validation_metrics["total"] < best:
             best = validation_metrics["total"]
-            best_state = {name: value.detach().cpu() for name, value in model.state_dict().items()}
+            best_state = {name: value.detach().to("cpu", copy=True)
+                          for name, value in model.state_dict().items()}
         print(json.dumps({
             "epoch": epoch + 1, "train": train_metrics,
             "validation": validation_metrics, "device": str(device),

@@ -8,13 +8,14 @@ from typing import Any
 
 import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from .mix import format_compact_mix_state, looks_like_mix_descriptors
 from .sequence import (
     DEFAULT_LAYOUT,
     LAYOUTS,
     QTYPES,
-    build_sequence,
+    encode_mask_sequence,
     mask_question_from_row,
     option_target,
 )
@@ -58,12 +59,18 @@ class TinyEncoder(nn.Module):
         self.transformer = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
         self.config = SimpleNamespace(hidden_size=hidden_size)
         self.max_len = max_len
+        self.activation_checkpointing = False
 
     def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
         positions = torch.arange(input_ids.shape[1], device=input_ids.device)
         hidden = self.token(input_ids) + self.position(positions.clamp_max(self.max_len - 1))
         padding = ~attention_mask.bool()
-        hidden = self.transformer(hidden, src_key_padding_mask=padding)
+        if self.activation_checkpointing and self.training:
+            for layer in self.transformer.layers:
+                hidden = checkpoint(layer, hidden, src_key_padding_mask=padding,
+                                    use_reentrant=False)
+        else:
+            hidden = self.transformer(hidden, src_key_padding_mask=padding)
         return SimpleNamespace(last_hidden_state=hidden)
 
 
@@ -72,8 +79,13 @@ class DecisionModel(nn.Module):
 
     def __init__(
         self, encoder: nn.Module, head_layers: int = 2, dropout: float = 0.1,
+        option_pooling: str = "marker",
     ) -> None:
         super().__init__()
+        if option_pooling not in {"marker", "marker_span_mean"}:
+            raise ValueError(f"unknown MASK option pooling: {option_pooling}")
+        self.option_pooling = option_pooling
+        self.activation_checkpointing = False
         self.encoder = encoder
         width = encoder.config.hidden_size
         heads = max(1, width // 64)
@@ -93,13 +105,24 @@ class DecisionModel(nn.Module):
     def set_temperature(self, values: Any) -> None:
         """Set per-type (choice/score/noul) inference temperatures, all > 0."""
         temperature = torch.as_tensor(values, dtype=self.temperature.dtype)
-        if temperature.shape != (3,) or not bool((temperature > 0).all()):
-            raise ValueError("temperature must be three strictly positive values")
+        validate_temperature(temperature)
         self.temperature.copy_(temperature.to(self.temperature.device))
+
+    def enable_activation_checkpointing(self) -> None:
+        if isinstance(self.encoder, TinyEncoder):
+            self.encoder.activation_checkpointing = True
+        elif getattr(self.encoder, "supports_gradient_checkpointing", False):
+            self.encoder.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False},
+            )
+        else:
+            raise ValueError("this MASK backbone does not support activation checkpointing")
+        self.activation_checkpointing = True
 
     def forward(
         self, input_ids: torch.Tensor, attention_mask: torch.Tensor,
         marker_pos: torch.Tensor, marker_mask: torch.Tensor, qtype: torch.Tensor,
+        option_ends: torch.Tensor | None = None,
     ) -> torch.Tensor:
         hidden = self.encoder(
             input_ids=input_ids, attention_mask=attention_mask,
@@ -108,9 +131,21 @@ class DecisionModel(nn.Module):
         if self.head is not None:
             padding = ~attention_mask.bool()
             for layer in self.head.layers:
-                hidden = layer(hidden, src_key_padding_mask=padding)
+                if self.activation_checkpointing and self.training:
+                    hidden = checkpoint(layer, hidden, src_key_padding_mask=padding,
+                                        use_reentrant=False)
+                else:
+                    hidden = layer(hidden, src_key_padding_mask=padding)
         index = marker_pos.clamp(min=0)[:, :, None].expand(-1, -1, hidden.size(-1))
         markers = torch.gather(hidden, 1, index)
+        if self.option_pooling == "marker_span_mean":
+            if option_ends is None:
+                raise ValueError("marker_span_mean requires option_ends from MaskCollator")
+            prefix = torch.nn.functional.pad(hidden.float().cumsum(dim=1), (0, 0, 1, 0))
+            end_index = option_ends[:, :, None].expand_as(index)
+            sums = prefix.gather(1, end_index) - prefix.gather(1, index)
+            lengths = (option_ends - marker_pos).clamp_min(1)[:, :, None]
+            markers = (sums / lengths).to(hidden.dtype)
         logits = self.scorer(markers).squeeze(-1).float()
         if not self.training:
             # Calibration is post-hoc: temperatures divide logits per question
@@ -119,6 +154,14 @@ class DecisionModel(nn.Module):
             temperatures = self.temperature.clamp_min(1e-6)
             logits = logits / temperatures[qtype][:, None].to(logits.dtype)
         return logits.masked_fill(~marker_mask, -1e4)
+
+
+def decision_logits(model, batch: dict[str, torch.Tensor]) -> torch.Tensor:
+    inputs = (batch["input_ids"], batch["attention_mask"], batch["marker_pos"],
+              batch["marker_mask"], batch["qtype"])
+    if getattr(model, "option_pooling", "marker") == "marker_span_mean":
+        return model(*inputs, option_ends=batch["option_ends"])
+    return model(*inputs)
 
 
 def collate_items(batch: list[dict[str, Any]], pad_id: int) -> dict[str, torch.Tensor] | None:
@@ -133,6 +176,8 @@ def collate_items(batch: list[dict[str, Any]], pad_id: int) -> dict[str, torch.T
     marker_mask = torch.zeros((len(items), width), dtype=torch.bool)
     target = torch.zeros((len(items), width), dtype=torch.float32)
     option_order = torch.arange(width).repeat(len(items), 1)
+    option_ends = torch.zeros_like(marker_pos)
+    token_budget = torch.zeros((len(items), 4), dtype=torch.long)
     labels = []
     qtypes = []
     for row, item in enumerate(items):
@@ -145,6 +190,8 @@ def collate_items(batch: list[dict[str, Any]], pad_id: int) -> dict[str, torch.T
         target[row, :len(aligned)] = torch.tensor(aligned, dtype=torch.float32)
         order = item.get("order") or list(range(count))
         option_order[row, :len(order)] = torch.tensor(order, dtype=torch.long)
+        option_ends[row, :count] = torch.tensor(item.get("option_ends", item["markers"]))
+        token_budget[row] = torch.tensor(item.get("token_budget", (0, 0, 0, 0)))
         labels.append(item.get("label", -1))
         qtypes.append(item["qtype"])
     return {
@@ -154,6 +201,8 @@ def collate_items(batch: list[dict[str, Any]], pad_id: int) -> dict[str, torch.T
         "marker_mask": marker_mask,
         "target": target,
         "option_order": option_order,
+        "option_ends": option_ends,
+        "token_budget": token_budget,
         "qtype": torch.tensor(qtypes, dtype=torch.long),
         "label": torch.tensor(labels, dtype=torch.long),
     }
@@ -208,24 +257,29 @@ class MaskCollator:
         encoded_state = state
         if self.mix_compact_state and looks_like_mix_descriptors(state):
             encoded_state = format_compact_mix_state(state)
-        ids, markers = build_sequence(
+        sequence = encode_mask_sequence(
             self.tokenizer, encoded_state, question, self.max_len, self.head_max_len,
             option_order, self.option_max_len, layout=chosen,
         )
         if self.target_mode == "one_hot":
             question = {**question, "target": None}
         options = option_target(question, option_order)
-        if len(markers) != len(options):
+        if len(sequence.markers) != len(options):
             raise ValueError(
-                f"options exceed head_max_len={self.head_max_len}; "
-                "raise head_max_len or option_max_len"
+                f"MASK sequence retained {len(sequence.markers)}/{len(options)} options "
+                f"(max_len={self.max_len}, head_max_len={self.head_max_len}); "
+                "increase max_len or reduce the schema token budget"
             )
         label = int(question["label"])
         if option_order is not None:
             label = option_order.index(label)
         return {
-            "ids": ids,
-            "markers": markers,
+            "ids": sequence.ids,
+            "markers": sequence.markers,
+            "option_ends": sequence.option_ends,
+            "token_budget": (sequence.state_length, sequence.state_kept,
+                             sum(sequence.option_lengths), sum(sequence.option_ends)
+                             - sum(sequence.markers) - len(sequence.markers)),
             "target": options,
             "qtype": QTYPES[question["t"]],
             "label": label,
@@ -290,7 +344,7 @@ def make_encoder(config: dict[str, Any]) -> nn.Module:
             hidden_size=config.get("width", 64),
             layers=config.get("encoder_layers", 2),
             heads=config.get("encoder_heads", 4),
-            max_len=config.get("max_len", 768),
+            max_len=config.get("encoder_max_len", config.get("max_len", 768)),
         )
     from transformers import AutoModel
 
@@ -303,11 +357,9 @@ def make_decision_model(config: dict[str, Any], device: torch.device) -> tuple[D
         make_encoder(config),
         head_layers=config.get("head_layers", 2),
         dropout=config.get("dropout", 0.1),
+        option_pooling=config.get("option_pooling", "marker"),
     )
     model.set_temperature(config.get("temperature", [1.0, 1.0, 1.0]))
-
-
-
     return model.to(device), tokenizer
 
 
@@ -319,9 +371,9 @@ def build_mask_model(payload: dict[str, Any], device: torch.device):
     if unexpected:
         raise ValueError(f"checkpoint mismatch: unexpected={unexpected}")
     # Legacy checkpoints may predate the temperature buffer (defaults to 1).
-    tolerated = ("encoder.", "temperature")
-    if any(not name.startswith(tolerated) for name in missing):
+    if any(not name.startswith("encoder.") and name != "temperature" for name in missing):
         raise ValueError(f"checkpoint mismatch: missing={missing}")
+    validate_temperature(model.temperature)
     return model, tokenizer
 
 
@@ -330,13 +382,14 @@ def load_decision_checkpoint(path: str | Path, device: torch.device, *, allow_un
 
     payload = load_checkpoint_payload(path, allow_unsafe_pickle=allow_unsafe_pickle)
     config = payload["config"]
-    model, tokenizer = make_decision_model(config, device)
-    missing, unexpected = model.load_state_dict(payload["state_dict"], strict=False)
-    if unexpected:
-        raise ValueError(f"checkpoint mismatch: unexpected={unexpected}")
-    if any(not name.startswith(("encoder.", "temperature")) for name in missing):
-        raise ValueError(f"checkpoint mismatch: missing={missing}")
+    model, tokenizer = build_mask_model(payload, device)
     return model, tokenizer, config
+
+
+def validate_temperature(temperature: torch.Tensor) -> None:
+    if (temperature.shape != (3,) or not torch.isfinite(temperature).all()
+            or not (temperature > 0).all()):
+        raise ValueError("MASK temperature must contain three finite positive values")
 
 
 def save_decision_checkpoint(
@@ -349,7 +402,7 @@ def save_decision_checkpoint(
     output.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "kind": "mask",
-        "config": config,
+        "config": {**config, "temperature": model.temperature.detach().cpu().tolist()},
         "state_dict": {name: value.detach().cpu() for name, value in model.state_dict().items()},
     }
     if extra:
