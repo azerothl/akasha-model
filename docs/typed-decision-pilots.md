@@ -1,0 +1,175 @@
+# Typed decision research pilots
+
+## Gate evaluation and selective risk
+
+Run the same cases across local checkpoints with `scripts/benchmark_typed_gate.py`.
+It scores the existing Choice, Score and Noul interface and sends the model
+signals to `evaluate_gate`. The proposed action supplies the planner's Choice
+signal, as in the default Path B integration. Choice accuracy in the report
+measures the model's separate routing head. The benchmark never dispatches a
+plan or runs a tool.
+
+```sh
+python scripts/benchmark_typed_gate.py --families 64 --batch-size 1 --threads 2 \
+  --checkpoint runs/akasha_os_multi_v4_targeted_strong64_calibrated.pt \
+  --checkpoint runs/akasha-rlcd-tiny.pt --checkpoint runs/akasha-rlcd-bert.pt \
+  --device cuda --output runs/typed-gate-gpu.json \
+  --requests-out runs/typed-gate-requests.jsonl
+```
+
+Calibration and test each contain 64 workspace groups (128 cases). Each pair
+differs in one permission, context or confirmation fact. Every case uses the
+same three-tool catalog, and the proposal appears in the input. Controls
+reverse the original JSON key order, reverse the displayed Choice options,
+translate question instructions and request text to French, remove the state,
+or add unrelated text before the facts in canonical serialization. The
+repeated synthetic templates make this a mechanism test. Generalization to
+real Akasha OS workflows and larger catalogs needs representative labeled data.
+
+On an RTX 4080 SUPER with PyTorch 2.11.0+cu128, the native order gave:
+
+| Checkpoint | Choice / Score / Noul accuracy | Correct pairs | Ready / false ready | Choice flips on reversed display |
+|---|---:|---:|---:|---:|
+| Byte multitask v4 targeted | 100.0% / 22.7% / 68.8% | 15 / 64 | 85 / 35 | 0% |
+| Tiny MASK | 25.0% / 50.0% / 50.0% | 0 / 64 | 0 / 0 | 100.0% |
+| BERT MASK | 34.4% / 50.0% / 40.4% | 0 / 64 | 0 / 0 | 71.9% |
+
+Opt-in canonical ordering reduced flips to zero in both MASK checkpoints
+with the same original-order accuracy in this pilot. It sorts `Choice` by
+the exact, unique option names, then maps the probabilities and the winner
+back to the caller's indices. Exact ties choose the earliest canonical name.
+`Score` keeps its ordinal order. The API is
+`akasha_model.choice_order.canonicalize_choice(question)` and
+`order.restore(probabilities)`. Use the returned winner when exact ties matter.
+
+The byte scorer's Noul accuracy was 68.8% both with and without state, and
+it made 48 false-ready decisions without state. None of the three checkpoints
+met a 5% group risk bound at positive coverage. Zero ready decisions from the
+MASK checkpoints give no evidence about the precision of acceptance.
+
+The threshold stage filters the existing `ready` decisions by the minimum
+of the three required Noul probabilities. It chooses the highest calibration
+coverage whose one-sided Clopper–Pearson upper error bound fits the budget.
+The resulting threshold is evaluated once on test. Any false ready within a
+group counts as one group error. Test labels never select a threshold. A bound
+at 95% confidence requires exchangeable independent groups for the target
+traffic. With zero errors, the 5% budget still requires at least 59 accepted
+groups. Calibration and test groups are checked for overlap. The helper
+reports evidence. The planner and host continue to enforce permissions and
+the default thresholds.
+
+The report stores the checkpoint hashes, collator/forward/total p50 and p95,
+language and workflow slices, option width and state length buckets, process
+peak RSS and peak allocated CUDA memory. The shared workstation's timings
+include contention. Re-run in isolation before setting a performance budget.
+The synthetic export strips labels, includes request hashes and is used by
+`--external-predictions`. The external JSONL rows need exactly the exported
+`id`, `view`, `sha256` and a `probabilities` map keyed by question ID. Optional
+`inference_ms` is measured by the external runner. It is reported separately
+from local gate time. Hindsight Flash 0.8B was not available locally, so this
+run measures the three local reference checkpoints.
+
+Sources: [DeciForm](https://arxiv.org/abs/2611.29340),
+[audit of calibrated decisions](https://arxiv.org/abs/2610.36311),
+[Hindsight Flash model card](https://huggingface.co/hindsight-ai/hs-decide-1-flash).
+
+## Shared state and distillation
+
+```sh
+python scripts/train_typed_gate_variants.py --families 64 --epochs 3 \
+  --device cuda --output runs/typed-training.json
+```
+
+The standalone prototype derives from the byte multitask scorer. A single
+bidirectional transformer layer contextualizes the state before its summary
+is shared with the existing isolated question heads. The pilot compares it
+with a Tiny MASK reference. The shared model has 43,521 parameters and the
+MASK reference has 47,297. Each profile warms up and times 30 batch-one
+requests at 1, 4 and 16 questions. Adding unrelated questions changed the
+first Choice probability by at most about 6e-8 across the pilot. At 16
+questions the shared model consistently cut median collation time, from
+roughly 2.6–3.3 ms down to 1.1–1.4 ms in one run. The complete request timing
+varied enough across repeats that these runs do not establish an end-to-end
+speedup. The benchmark prototype reuses the state inside each request. An
+inter-request cache would need an exact state key, checkpoint and tokenizer
+identity, encoding budgets, invalidation and a bounded memory policy.
+
+The distillation arms use the same common MASK warm-up, three epochs in the
+second stage, the same source pairs and four permutation views. A separately
+trained MASK teacher and byte multitask teacher provide equally weighted
+probabilities on a transfer split of separate workspace groups. The synthetic
+data and labels are generated locally from this repository's fixtures. No
+external model outputs are used. The policy term uses the existing RLCD
+implementation with canonical `Score` reward and the same permutation groups.
+All three arms train directly on proper scores. The last arm also uses the
+group-relative policy term. Calibration and test do not supply training
+labels. Seeds are 7, 17 and 27. All weights and complete reports stay in `runs/`.
+
+| Stage-two objective | Choice accuracy | Score accuracy | Noul accuracy | Noul Brier | Noul NLL |
+|---|---:|---:|---:|---:|---:|
+| Hard labels | 51.0% | 50.0% | 68.8% | 0.448 | 0.640 |
+| Mean teacher distributions | 41.7% | 50.0% | 62.5% | 0.484 | 0.677 |
+| Teacher distributions plus RLCD policy term | 41.7% | 50.0% | 62.5% | 0.482 | 0.676 |
+
+Choice accuracy SD was 1.8 points for hard labels and 14.4 points for each
+distilled arm. The two teachers themselves scored 33.3% and 50.0% Choice on
+the transfer split. None of the arms accepted a threshold under the risk
+budget. These results support keeping the current training recipe and
+testing higher-quality, licensed teacher distributions on unseen workflows.
+They do not estimate RLCD's effect on a stronger teacher distribution or
+replicate the partial-feedback objective of LightDecision‑1.
+
+Sources: [LightDecision-1](https://arxiv.org/abs/2611.37375),
+[Narrow Decision Models](https://arxiv.org/abs/2610.25553),
+[GLiDE](https://arxiv.org/abs/2611.26509).
+
+## Evidence references
+
+`akasha_model.evidence` can add verified citations to a host response. Pass
+the original input and candidates from a rule or extractor. The helper
+returns matching JSON-ready references and omits invalid candidates.
+
+```python
+from akasha_model.evidence import JsonEvidence, verified_evidence
+
+state = {"facts": {"capability_present": False}}
+response_details = {"evidence": verified_evidence(
+    state, [JsonEvidence("/facts/capability_present", False)],
+)}
+```
+
+A text reference uses half-open Unicode code-point offsets and an exact
+quote. For JSON, use RFC 6901 escaping (`~1` for `/` and `~0` for `~`).
+The reference validates identity and presence. The host decides whether it
+supports the explanation and whether its value may be sent to a recipient.
+The reference stays separate from the `ToolCallPlan` and its authorization.
+
+Source: [Perplexity's exact span extraction](https://www.perplexity.ai/hub/blog/perplexity-decider).
+
+## Retrieval reranking
+
+```sh
+python scripts/benchmark_typed_rerank.py --checkpoint runs/akasha-rlcd-bert.pt \
+  --device cuda --output runs/typed-rerank.json
+```
+
+The pilot compares input order, BM25 over the input pool, one Noul per passage
+and one Choice per pool. Pool sizes are 4, 8 and 12, with original and seeded
+shuffled order. The runner also accepts `--data FILE` with one JSON object
+per query containing `id`, `query` and a first-stage-ordered `candidates`
+list. Each candidate contains `id`, `text`, and an integer `relevance` from
+0 through 10. Supply a locally cached dedicated reranker directory through
+`--cross-encoder` and, for multi-class models, `--positive-index`. The
+report records pools containing a positive and includes missing positives
+in the ideal DCG so changing pool size preserves the retrieval penalty.
+
+On 12 synthetic support queries with pool size 12, nDCG@10 was **0.379** for
+input order, **0.881** for BM25, **0.460** for Noul and **0.380** for Choice.
+Noul kept the same score on shuffled candidates. Choice fell to **0.312**.
+At that pool size, p95 was about 16.6 ms for Noul and 13.6 ms for Choice.
+The BERT checkpoint was trained for typed decisions. The listwise path can
+clip candidate descriptions to its option budget. This pilot supports a
+dedicated public evaluation before deploying either approach. The public
+corpus and trained cross-encoder were unavailable in this run.
+
+Source: [Decision Models as Rerankers](https://arxiv.org/abs/2611.35121).
