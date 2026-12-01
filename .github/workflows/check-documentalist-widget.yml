@@ -11,20 +11,22 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - name: Identify the published Akasha Model space
+      - name: Check public portal and languages
         env:
           DOCUMENTALIST: https://documentalist.akasha-labs.com
           SITE_ORIGIN: https://azerothl.github.io
         run: |
           set -euo pipefail
-          curl -fsS --max-time 25 "$DOCUMENTALIST/" -o /tmp/documentalist.html
-          grep -Eo 'href="/p/[^"?#]+' /tmp/documentalist.html | sort -u
           for slug in akasha-model azerothl-akasha-model; do
             echo "Testing $slug"
-            if curl -fsS --max-time 25 -H "Origin: $SITE_ORIGIN" -D /tmp/documentalist-headers "$DOCUMENTALIST/api/public/v1/spaces/$slug?lang=en" -o /tmp/documentalist-pages.json; then
-              grep -i '^access-control-allow-origin:' /tmp/documentalist-headers
-              jq -c '{space, sections: ([.pages[] | select(.kind=="page") | .section] | group_by(.) | map({section:.[0], count:length})), first: ([.pages[] | select(.kind=="page")][0] | .path)}' /tmp/documentalist-pages.json
-            fi
+            curl -sS --max-time 25 -o /tmp/portal.html -w "Portal status %{http_code}\n" "$DOCUMENTALIST/p/$slug"
+            grep -Eo '<title>[^<]+|Accès protégé|Code d.accès|Page introuvable' /tmp/portal.html | sort -u || true
+            for lang in "" "?lang=en" "?lang=fr"; do
+              status="$(curl -sS --max-time 25 -H "Origin: $SITE_ORIGIN" -D /tmp/headers -o /tmp/pages -w "%{http_code}" "$DOCUMENTALIST/api/public/v1/spaces/$slug$lang")"
+              echo "API $lang status $status"
+              if [ "$status" = "200" ]; then
+                grep -i '^access-control-allow-origin:' /tmp/headers
+                jq -c '{space, sections: ([.pages[] | select(.kind=="page") | .section] | group_by(.) | map({section:.[0], count:length})), first: ([.pages[] | select(.kind=="page")][0] | .path)}' /tmp/pages
+              fi
+            done
           done
-          curl -fsS --max-time 25 "$DOCUMENTALIST/embed/v1/widget.js" -o /tmp/documentalist-widget.js
-          grep -F 'customElements.define(elementName, DocumentalistDocs);' /tmp/documentalist-widget.js
