@@ -10,23 +10,72 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 7
+    env:
+      SITE_ORIGIN: https://azerothl.github.io
+      DOCS_ORIGIN: https://documentalist.akasha-labs.com
+      DOCS_SLUG: azerothl-akasha-model-documentation
     steps:
-      - name: Check public portal and languages
-        env:
-          DOCUMENTALIST: https://documentalist.akasha-labs.com
-          SITE_ORIGIN: https://azerothl.github.io
+      - uses: actions/checkout@v4
+        with:
+          ref: 06d95f968797c0e919d97e585920e9a07f009477
+          persist-credentials: false
+      - name: Verify the public portal and catalogue
         run: |
           set -euo pipefail
-          for slug in akasha-model azerothl-akasha-model; do
-            echo "Testing $slug"
-            curl -sS --max-time 25 -o /tmp/portal.html -w "Portal status %{http_code}\n" "$DOCUMENTALIST/p/$slug"
-            grep -Eo '<title>[^<]+|Accès protégé|Code d.accès|Page introuvable' /tmp/portal.html | sort -u || true
-            for lang in "" "?lang=en" "?lang=fr"; do
-              status="$(curl -sS --max-time 25 -H "Origin: $SITE_ORIGIN" -D /tmp/headers -o /tmp/pages -w "%{http_code}" "$DOCUMENTALIST/api/public/v1/spaces/$slug$lang")"
-              echo "API $lang status $status"
-              if [ "$status" = "200" ]; then
-                grep -i '^access-control-allow-origin:' /tmp/headers
-                jq -c '{space, sections: ([.pages[] | select(.kind=="page") | .section] | group_by(.) | map({section:.[0], count:length})), first: ([.pages[] | select(.kind=="page")][0] | .path)}' /tmp/pages
-              fi
-            done
-          done
+          curl -fsSL --retry 2 --max-time 25 "$DOCS_ORIGIN/p/$DOCS_SLUG?lang=en" -o /tmp/portal.html
+          curl -fsS --retry 2 --max-time 25 -H "Origin: $SITE_ORIGIN" -D /tmp/docs-headers "$DOCS_ORIGIN/api/public/v1/spaces/$DOCS_SLUG?lang=en" -o /tmp/docs-pages
+          grep -i '^access-control-allow-origin:' /tmp/docs-headers
+          jq -e '(.space.locale == "en") and ([.pages[] | select(.kind=="page") | .section] | unique == ["blog", "learn", "reference"])' /tmp/docs-pages
+          jq -c '{publication: .space.name, pages: ([.pages[] | select(.kind=="page") | .section] | group_by(.) | map({section:.[0], count:length}))}' /tmp/docs-pages
+      - name: Read and search the live documentation inside the site
+        run: |
+          set -euo pipefail
+          python3 -m http.server 8800 --bind 127.0.0.1 --directory site >/tmp/site-log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" || true' EXIT
+          npm install --prefix "$RUNNER_TEMP/widget-test" playwright
+          cd "$RUNNER_TEMP/widget-test"
+          if ! command -v google-chrome >/dev/null; then
+            npx playwright install --with-deps chromium
+          fi
+          node <<'JS'
+          const assert = require("node:assert/strict");
+          const { chromium } = require("playwright");
+          const { existsSync } = require("node:fs");
+          const origin = "http://127.0.0.1:8800";
+          const expected = process.env.DOCS_ORIGIN + "/p/" + process.env.DOCS_SLUG + "?lang=en";
+          (async () => {
+            const chrome = "/usr/bin/google-chrome";
+            const browser = await chromium.launch({ headless: true, ...(existsSync(chrome) && { executablePath: chrome }) });
+            try {
+              const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+              await page.goto(origin, { waitUntil: "domcontentloaded" });
+              await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Docs", exact: true }).click();
+              await page.waitForURL(/#documentation$/);
+              const widget = page.locator("documentalist-docs");
+              const title = widget.locator("article > h2");
+              await title.waitFor();
+              console.log("First live page:", await title.innerText());
+              assert.deepEqual(await widget.locator("optgroup").evaluateAll(groups => groups.map(group => group.label)), ["Learn", "Reference", "Blog"]);
+              const blog = widget.locator('optgroup[label="Blog"] option').first();
+              const blogTitle = (await blog.innerText()).trim();
+              await widget.locator("select").selectOption(await blog.getAttribute("value"));
+              if ((await title.innerText()).trim() !== blogTitle) await widget.locator("article").getByRole("heading", { name: blogTitle, exact: true }).waitFor();
+              console.log("Blog page:", blogTitle);
+              await widget.locator('input[type="search"]').fill("Akasha");
+              await widget.locator("form button").click();
+              const hit = widget.locator(".results button").first();
+              const hitTitle = (await hit.innerText()).trim();
+              await hit.click();
+              await widget.locator("article").getByRole("heading", { name: hitTitle, exact: true }).waitFor();
+              console.log("Opened an actual search result:", hitTitle);
+              assert.equal(new URL(page.url()).origin, origin);
+              await page.setViewportSize({ width: 375, height: 780 });
+              assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+              const fallback = await browser.newPage({ javaScriptEnabled: false });
+              await fallback.goto(origin + "/#documentation");
+              assert.equal(await fallback.getByRole("link", { name: "Open the documentation in Documentalist" }).getAttribute("href"), expected);
+            } finally { await browser.close(); }
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          JS
