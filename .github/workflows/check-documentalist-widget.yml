@@ -12,20 +12,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
-      SITE_URL: http://127.0.0.1:8800/
-      CHECK_COLORS: "false"
+      SITE_URL: https://azerothl.github.io/akasha-model/
+      CHECK_COLORS: "true"
       PUBLIC_PORTAL: https://documentalist.akasha-labs.com/p/azerothl-akasha-model-documentation?lang=en
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 000305a18dc92f565baa04cc6fe72ea313ec6190
-          persist-credentials: false
+      - name: Wait for the site and the widget assets
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 50); do
+            if curl -fsS --max-time 10 "${SITE_URL}docs/?verify=$GITHUB_RUN_ID-$attempt" -o /tmp/docs-page &&
+              grep -q '<documentalist-docs space=' /tmp/docs-page &&
+              curl -fsS --max-time 10 "https://documentalist.akasha-labs.com/embed/v1/widget.js?verify=$GITHUB_RUN_ID-$attempt" -o /tmp/widget &&
+              grep -Fq 'url.searchParams.set("highlight", "code")' /tmp/widget; then
+              echo "The dedicated page and the widget update are both deployed."
+              exit 0
+            fi
+            sleep 7
+          done
+          echo "The site and widget were not both available in the verification window."
+          exit 1
       - name: Check navigation, mobile layout and the Documentalist widget
         run: |
           set -euo pipefail
-          python3 -m http.server 8800 --bind 127.0.0.1 --directory site >/tmp/site-log 2>&1 &
-          server_pid=$!
-          trap 'kill "$server_pid" || true' EXIT
+
           npm install --prefix "$RUNNER_TEMP/widget-test" playwright
           cd "$RUNNER_TEMP/widget-test"
           if ! command -v google-chrome >/dev/null; then
