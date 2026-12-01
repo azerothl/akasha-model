@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 06d95f968797c0e919d97e585920e9a07f009477
+          ref: 18077e2f3b4e7440ef3942b734a75f1c900d13d8
           persist-credentials: false
       - name: Verify the public portal and catalogue
         run: |
