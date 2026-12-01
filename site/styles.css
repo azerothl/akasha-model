@@ -480,6 +480,10 @@ main section {
   width: 100%;
 }
 
+.demo-copy {
+  min-width: 0;
+}
+
 .demo-copy h3 {
   margin: 0 0 0.5rem;
   font-family: var(--font-display);
