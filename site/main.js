@@ -1,4 +1,9 @@
 (() => {
+  if (location.hash === "#documentation") {
+    location.replace(new URL("docs/", location.href));
+    return;
+  }
+
   const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
   const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
 
