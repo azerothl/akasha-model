@@ -8,6 +8,12 @@ The product wedge for Akasha OS is the **tool gate**. The scenarios below show
 other menus the same scorer shape can drive, with copy-paste entry points that
 already exist in this repository.
 
+For applications using local checkpoints, v0.4.0 provides the
+[`akasha-decide` command and Python API](typed-decision-api.md) for batched
+typed decisions, explicit uncertainty and verified evidence. The
+[optional feature guide](documentalist/learn/try-optional-features.md)
+covers local passage ranking and decisions on static interface captures.
+
 | Use case | Typical questions | Start here |
 |----------|-------------------|------------|
 | Tool authorization gate | choice + score + noul → `ready`/`abstain`/`blocked` | [using-the-tool-gate.md](using-the-tool-gate.md) · [examples/usage](../examples/usage/README.md) |
