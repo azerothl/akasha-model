@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from akasha_model.choice_order import canonicalize_choice
 from akasha_model.evidence import JsonEvidence, TextEvidence, verified_evidence, verify_evidence
 from akasha_model.selective_risk import GateObservation, audit_threshold, fit_and_audit, upper_error_bound
+
+
+@pytest.fixture
+def experiment_scripts(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
 
 
 def test_choice_canonical_mapping_keeps_soft_targets_and_breaks_ties_by_name():
@@ -66,13 +73,12 @@ def test_exact_bound_and_heldout_groups_prevent_optimistic_gate_results():
         fit_and_audit(calibration, calibration)
 
 
-def test_canonical_benchmark_preserves_mixed_width_predictions_and_remaps_reordered_choice():
+def test_canonical_benchmark_preserves_mixed_width_predictions_and_remaps_reordered_choice(experiment_scripts):
     torch = pytest.importorskip("torch")
-    from types import SimpleNamespace
 
     from akasha_model.checkpoints import ARCH_MASK
     from akasha_model.decision import make_decision_model
-    from scripts.benchmark_typed_gate import LocalScorer, fixtures, views
+    from benchmark_typed_gate import LocalScorer, fixtures, views
 
     cfg = {"width": 16, "encoder_layers": 1, "head_layers": 0, "max_len": 192,
            "head_max_len": 112}
@@ -90,9 +96,9 @@ def test_canonical_benchmark_preserves_mixed_width_predictions_and_remaps_reorde
         assert before.winners["route"] == 2 - after.winners["route"]
 
 
-def test_external_replay_aligns_predictions_without_labels_in_export(tmp_path):
+def test_external_replay_aligns_predictions_without_labels_in_export(tmp_path, experiment_scripts):
     pytest.importorskip("torch")
-    from scripts.benchmark_typed_gate import external_predictions, fixtures, request_packet
+    from benchmark_typed_gate import external_predictions, fixtures, request_packet
 
     row = fixtures("test", 1)[0]
     packet = request_packet(row, "original")
@@ -110,12 +116,9 @@ def test_external_replay_aligns_predictions_without_labels_in_export(tmp_path):
         replay([{**row, "context": {"mismatch": True}}], "original")
 
 
-def test_shared_state_scorer_encodes_state_once_and_isolates_questions(monkeypatch):
+def test_shared_state_scorer_encodes_state_once_and_isolates_questions(experiment_scripts):
     torch = pytest.importorskip("torch")
-    from pathlib import Path
-    import sys
 
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
     from benchmark_typed_gate import fixtures
     from train_typed_gate_variants import SharedStateScorer, adapter
 
