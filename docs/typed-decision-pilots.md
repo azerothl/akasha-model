@@ -58,7 +58,7 @@ groups. Calibration and test groups are checked for overlap. The helper
 reports evidence. The planner and host continue to enforce permissions and
 the default thresholds.
 
-The report stores the checkpoint hashes, collator/forward/total p50 and p95,
+The report stores the checkpoint hashes and byte sizes, collator/forward/total p50 and p95,
 language and workflow slices, option width and state length buckets, process
 peak RSS and peak allocated CUDA memory. The shared workstation's timings
 include contention. Re-run in isolation before setting a performance budget.
@@ -112,6 +112,32 @@ separate cohort of authorized, independently labeled traces.
 Sources: [DeciForm](https://arxiv.org/abs/2611.29340),
 [audit of calibrated decisions](https://arxiv.org/abs/2610.36311),
 [Hindsight Flash model card](https://huggingface.co/hindsight-ai/hs-decide-1-flash).
+
+## Follow-up gate qualification
+
+The native-order GPU measurements below are from the batch-one pilot above.
+The forward timer covers the model call. End-to-end covers local collation,
+forward, output decoding and planner evaluation within one process. It
+does not include OS IPC or tool execution.
+
+| Checkpoint | Forward p50 / p95 (ms) | Gate p50 / p95 (ms) | Peak allocated CUDA |
+| --- | ---: | ---: | ---: |
+| Byte multitask v4 targeted | 3.11 / 15.09 | 5.44 / 54.04 | 10.2 MiB |
+| Tiny MASK | 2.93 / 4.88 | 4.90 / 8.24 | 125.0 MiB |
+| BERT MASK | 19.88 / 35.97 | 27.22 / 57.12 | 571.5 MiB |
+
+A separate CPU replay used the 200,973-byte `gate-pilot-mask-7.pt`,
+one request per batch, two threads and 64 groups per split. Forward
+p50/p95 were 22.92/41.45 ms, end-to-end p50/p95 were 24.96/43.39 ms,
+and process peak RSS was 281.2 MiB. This particular checkpoint proposed
+zero ready decisions. The fallback upper bound is 100% when there are
+zero accepted groups. A fresh comparison of all checkpoint variants
+requires their matching weights; this CPU replay is not a GPU comparison.
+
+A fresh Hindsight Flash comparison is unavailable without its matching
+weights and runtime. An authorized target cohort with independent labels
+is also unavailable, so the 5% error budget remains unverified for actual
+Akasha OS traffic. This evaluation did not modify any deployed thresholds.
 
 ## Shared state and distillation
 
