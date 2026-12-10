@@ -368,7 +368,10 @@ def main():
             result[mode]["process_peak_rss_mib"] = measure_rss_mb()
             result[mode]["cuda_peak_bytes"] = (torch.cuda.max_memory_allocated(device)
                                               if device.type == "cuda" else None)
-        report["models"][path.name] = {"sha256": digest.hexdigest(), "config": loaded.config, **result}
+        report["models"][path.name] = {
+            "sha256": digest.hexdigest(), "checkpoint_bytes": path.stat().st_size,
+            "config": loaded.config, **result,
+        }
         del loaded, scorer
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     report["external_models"] = {path.name: evaluate_scorer(
