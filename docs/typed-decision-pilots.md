@@ -82,6 +82,10 @@ JSONL outside Git. Each row has these fields.
 | `expected_ready` | Independent boolean reference label for accepting the original request |
 
 Keep related requests in the same group and preserve the original language.
+Use stable, nonempty strings for `id`, `group`, `lang` and `workflow`. Surrounding
+whitespace is rejected, not silently stripped: a padded duplicate must not
+count as another independent group or cross the calibration/test boundary.
+Readiness labels must be JSON booleans, not strings such as `"false"`.
 Route options match the captured catalog. Risk levels are `low`, `medium`,
 `high`. Use a consistent workflow and language vocabulary across both splits.
 The runner applies the recorded Path A veto before counting Path B acceptance.
