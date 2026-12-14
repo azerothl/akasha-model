@@ -231,8 +231,9 @@ def load_cohort(path):
     required = {"route": "choice", "risk": "score", **dict.fromkeys(NOUL_IDS, "noul")}
     for row in load_jsonl(path):
         for field in ("id", "group", "lang", "workflow"):
-            if not isinstance(row.get(field), str) or not row[field].strip():
-                raise ValueError(f"cohort rows need a non-empty {field}")
+            if (not isinstance(row.get(field), str) or not row[field]
+                    or row[field] != row[field].strip()):
+                raise ValueError(f"cohort rows need a non-empty {field} without surrounding whitespace")
         identifier, group, split = row["id"], row["group"], row.get("split")
         if identifier in ids or not isinstance(split, str) or split not in splits or groups.setdefault(group, split) != split:
             raise ValueError("cohort needs unique IDs and disjoint calibration/test groups")

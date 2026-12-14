@@ -212,6 +212,12 @@ def test_cohort_preserves_path_a_veto_and_disjoint_groups(tmp_path, experiment_s
     assert observe(calibration[0], prediction).planner_ready
     assert not observe(test[0], prediction).planner_ready
 
+    for field in ("id", "group", "lang", "workflow"):
+        padded = {**rows[1], field: rows[0][field] + " "}
+        path.write_text(json.dumps(rows[0]) + "\n" + json.dumps(padded), encoding="utf-8")
+        with pytest.raises(ValueError, match=field):
+            load_cohort(path)
+
     rows[1]["group"] = rows[0]["group"]
     path.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
     with pytest.raises(ValueError, match="disjoint"):

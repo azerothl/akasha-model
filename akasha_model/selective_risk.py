@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from numbers import Real
 from typing import Iterable
 
 
@@ -15,8 +16,13 @@ class GateObservation:
     expected_ready: bool
 
     def __post_init__(self) -> None:
-        if not self.group or not 0 <= self.confidence <= 1:
-            raise ValueError("observation requires a group and confidence in [0, 1]")
+        if not isinstance(self.group, str) or not self.group or self.group != self.group.strip():
+            raise ValueError("group must be a nonempty identifier without surrounding whitespace")
+        if (isinstance(self.confidence, bool) or not isinstance(self.confidence, Real)
+                or not 0 <= self.confidence <= 1):
+            raise ValueError("confidence must be a number in [0, 1]")
+        if type(self.planner_ready) is not bool or type(self.expected_ready) is not bool:
+            raise ValueError("planner_ready and expected_ready must be boolean")
 
 
 def upper_error_bound(errors: int, total: int, alpha: float = 0.05) -> float:
