@@ -70,14 +70,16 @@ class Hybrid(nn.Module):
         for step in range(self.depth):
             x=self.exchange(x,b,step)
             outputs.append(self.base.score_features(x,b["marker_mask"],b["qtype"]))
+        # Calibrate the complete decision, including residual route/code logits.
+        scale=1. if self.training else self.base.temperature[b["qtype"]][:,None]
         if self.variant=="v3":
             bias,levels=self.routes(x,b)
-            outputs[-1]=outputs[-1]+bias
+            outputs[-1]=outputs[-1]+bias/scale
             if aux is not None:
                 aux["levels"]=levels
         if hasattr(self,"generator"):
             bias,codes=self.generator(x,b)
-            outputs[-1]=outputs[-1]+.2*bias.masked_fill(~b["marker_mask"],0)
+            outputs[-1]=outputs[-1]+.2*bias.masked_fill(~b["marker_mask"],0)/scale
             if aux is not None:
                 aux["codes"]=codes
         if not torch.isfinite(torch.stack(outputs)).all():

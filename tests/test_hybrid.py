@@ -23,7 +23,7 @@ def test_link_scope_and_order():
     assert not torch.allclose(updated[1],original[1])
     torch.testing.assert_close(updated[4:],original[4:])
     idx=torch.tensor([1,0,3,2,4,5,6,7,8,9])
-    shuffled={k:v[idx] if k!="group_size" else v for k,v in b.items()}
+    shuffled={k:v[idx] if len(v)==len(idx) else v for k,v in b.items()}
     shuffled["links"]=b["links"]
     torch.testing.assert_close(model(shuffled),updated[idx])
     b["links"]=torch.arange(10)[:,None]
@@ -85,7 +85,7 @@ def test_codes_no_teacher_leakage(tmp_path):
     assert len(reconstruction(tok,b)["used"])==2
     expected=model(b)
     assert torch.equal(b["keys"][0],b["keys"][1][b["option_order"][1].argsort()])
-    del b["target"],b["label"]
+    del b["target"],b["label"],b["valid"],b["valid_mask"]
     torch.testing.assert_close(expected,model(b))
     path=tmp_path/"v4.pt"
     save_hybrid(model,path)
@@ -98,4 +98,25 @@ def test_codes_no_teacher_leakage(tmp_path):
     torch.save(data,path)
     with pytest.raises(ValueError):
         load_hybrid(path,tiny())
+
+
+def test_rlcd_gradient_and_union():
+    from akasha_model.hybrid_loss import objective,Weights,tuple_loss
+    from akasha_model.hybrid_bench import PATHS
+    c=next(dossier(i) for i in range(128) if len(dossier(i).valid)==2)
+    b=batch([c],"cpu")
+    model=Hybrid(tiny(),"v3",paths=PATHS)
+    aux={}
+    logits=model.trace(b,aux)[0]
+    objective(model,b,logits,aux,Weights()).backward()
+    assert model.base.encoder.token.weight.grad.abs().sum()>0
+    assert model.routes.intent.weight.grad.abs().sum()>0
+    perfect=(b["target"]+1e-10).log()
+    assert tuple_loss(perfect,b)<1e-5
+    wrong=perfect.clone()
+    wrong[2:4]=wrong[2:4].roll(1,1)
+    assert tuple_loss(wrong,b)>10
+    b["valid_mask"].zero_()
+    assert tuple_loss(logits,b)==0
+
 

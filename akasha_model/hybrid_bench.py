@@ -11,7 +11,7 @@ import torch
 from .decision import ByteTokenizer, DecisionModel, MaskCollator, TinyEncoder, collate_items, decision_logits
 from .hybrid import Hybrid,links
 from .gate import GateSignals, ToolProposal, evaluate_gate
-from .rlcd import grpo_loss
+from .hybrid_loss import Weights, objective
 from .tool_calling import ToolSpec
 
 TOOLS = ("read", "view", "draft", "send", "check")
@@ -81,6 +81,9 @@ def batch(cases,device,views=2):
     field=torch.arange(len(rows))//views%5
     b["keys"]=KEYS[field[:,None],b["option_order"]]
     b["paths"]=PATH_MATRIX[b["option_order"]]*(field==0)[:,None,None,None]
+    width=max(len(c.valid) for c in cases)
+    b["valid_mask"]=torch.tensor([[j<len(c.valid) for j in range(width)] for c in cases])
+    b["valid"]=torch.tensor([list(c.valid)+[(0,)*5]*(width-len(c.valid)) for c in cases])
     b["group_size"]=torch.tensor([views])
     return {k:v.to(device) for k,v in b.items()}
 
@@ -128,7 +131,7 @@ def fit_temperature(logits,b):
 def predict(model,b):
     return model(b) if isinstance(model,Hybrid) else decision_logits(model,b)
 
-def train(model,train_batches,seed,steps):
+def train(model,train_batches,seed,steps,weights):
     optimizer=torch.optim.AdamW(model.parameters(),lr=.003)
     rng=random.Random(seed)
     for step in range(steps):
@@ -137,11 +140,7 @@ def train(model,train_batches,seed,steps):
         b=train_batches[step%len(train_batches)]
         aux={}
         logits=model.trace(b,aux)[-1] if isinstance(model,Hybrid) else predict(model,b)
-        loss=grpo_loss(logits,b,.1,.1,.1)["total"]
-        if "levels" in aux:
-            loss=loss+.2*route_loss(b,aux["levels"])
-        if "codes" in aux:
-            loss=loss+.1*model.generator.supervision(aux["codes"],b)
+        loss=objective(model,b,logits,aux,weights)
         optimizer.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
@@ -180,6 +179,7 @@ def evaluate(model,device,cal,test):
     report.update(ms=np.percentile(times[5:],[50,95]).tolist(),passes=getattr(model,"depth",1),
         peak_bytes=torch.cuda.max_memory_allocated() if device=="cuda" else None,
         parameters=sum(x.numel() for x in model.parameters()),
+        frozen=sum(x.numel() for x in model.parameters() if not x.requires_grad),
         model_bytes=sum(x.numel()*x.element_size() for x in model.state_dict().values()))
     return report,hits
 
@@ -190,6 +190,9 @@ def main():
     parser.add_argument("--seeds",type=int,nargs="+",default=[17,29,41])
     parser.add_argument("--variant",default="v0")
     parser.add_argument("--depth",type=int,default=1)
+    parser.add_argument("--coherence",type=float,default=0.)
+    parser.add_argument("--levels",type=float,default=1.)
+    parser.add_argument("--ce",action="store_true")
     args=parser.parse_args()
     train_cases,cal,test=([dossier(i) for i in split] for split in SPLITS.values())
     batches=[batch(train_cases[i:i+16],args.device) for i in range(0,len(train_cases),16)]
@@ -200,7 +203,7 @@ def main():
             model=Hybrid(model,args.variant,args.depth,PATHS).to(args.device)
         if hasattr(model,"generator"):
             pretrain(model.generator.tokenizer,batches)
-        train(model,batches.copy(),seed,args.steps)
+        train(model,batches.copy(),seed,args.steps,Weights(not args.ce,args.levels,args.coherence))
         report,hits=evaluate(model,args.device,cal,test)
         print(json.dumps(dict(seed=seed,report=report,hits=hits.tolist())),flush=True)
 
