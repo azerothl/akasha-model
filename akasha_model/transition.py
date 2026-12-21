@@ -17,10 +17,14 @@ class Transition(nn.Module):
         nn.init.zeros_(self.read[-1].weight)
         nn.init.zeros_(self.read[-1].bias)
 
-    def forward(self, x, prior, options):
+    def latent(self, x):
         h = self.encode(x) + self.pos
         update, gate = self.step(h).chunk(2, -1)
         state = (update.tanh() * gate.sigmoid()).cumsum(1)
+        return h, state
+
+    def forward(self, x, prior, options):
+        h, state = self.latent(x)
         out = self.read(torch.cat((state, h), -1))
         delta = out[:, :, :5]
         scores = prior + delta[:, torch.arange(5, device=x.device), options].sum(-1)
