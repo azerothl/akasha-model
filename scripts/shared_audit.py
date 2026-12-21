@@ -55,12 +55,12 @@ def cutoff(risks):
 
 
 @torch.inference_mode()
-def synthetic(timing, *, factory=readers, start=14000, calibration=13000):
+def synthetic(timing, *, factory=readers, start=14000, calibration=13000, test_views=views):
     cases = [dossier(i) for i in range(start, start + 512)]
     target = torch.tensor(
         [[q["target"] + [0.0] * (5 - len(q["target"])) for q in questions(c)] for c in cases]
     )
-    states = {key: [views(c)[key] for c in cases] for key in views(cases[0])}
+    states = {key: [test_views(c)[key] for c in cases] for key in test_views(cases[0])}
     for seed in SEEDS:
         gpu()
         funcs = factory(seed)
@@ -132,10 +132,8 @@ def synthetic(timing, *, factory=readers, start=14000, calibration=13000):
                 for q in menus[:2]:
                     q["options"] = list(reversed(q["options"]))
                 m = fn.__self__.model
-                raw = PreparedShared(
-                    m, schema(), [list("0123")], graph=True, canonical_choice=False
-                )
-                rev = PreparedShared(m, menus, [list("0123")], graph=True, canonical_choice=False)
+                raw = type(reader)(m, schema(), [list("0123")], graph=True, canonical_choice=False)
+                rev = type(reader)(m, menus, [list("0123")], graph=True, canonical_choice=False)
                 changes = 0
                 for c in cases:
                     x = raw.predict(c.state)[0]

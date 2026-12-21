@@ -41,7 +41,8 @@ def boards(level, n=128):
         yield b, a
 
 
-def main(scale=False, concept=False):
+def main(scale=False, concept=False, distilled=False):
+    concept = concept or distilled
     scale = scale or concept
     train = [puzzle(i) for i in range(32)]
     test = {k: list(boards(k)) for k in ("easy", "medium", "hard")}
@@ -54,10 +55,15 @@ def main(scale=False, concept=False):
             from concept_fit import model
     else:
         warm = story_batches("train", 2048)
+    names = ("v0", *SIZES, "four") if scale else ("ascending", "v0", "shared", "ncm", "four")
+    if distilled:
+        from distill_audit import VerifiedFilter
+        from distill_fit import fit as distill
+        from fixed_filter import FixedFilter
+
+        names = ("v0", 20000, "student", "four")
     for seed in SEEDS:
-        for name in (
-            ("v0", *SIZES, "four") if scale else ("ascending", "v0", "shared", "ncm", "four")
-        ):
+        for name in names:
             if name == "ascending" and seed != SEEDS[0]:
                 continue
             score = runner = rank4 = None
@@ -73,7 +79,15 @@ def main(scale=False, concept=False):
                     optimize(m, warm, len(warm), seed, True)
                 torch.manual_seed(seed + 1)
                 optimize(m, batches, 160, seed, fields=1)
-                runner = PreparedShared(m, [q], canonical_choice=False, graph=True)
+                if distilled:
+                    runner = FixedFilter(m, [q], [], canonical_choice=False)
+                    for b in batches:
+                        b["weight"] = 1.0
+                    student = distill(m, batches, seed, 120)
+                else:
+                    runner = PreparedShared(m, [q], canonical_choice=False, graph=True)
+            if name == "student":
+                runner = VerifiedFilter(student, [q], [], canonical_choice=False)
             if name == "four":
                 rank4 = ranker(fit_refiner(train, seed, "cuda"), 4, graph=True)
             for level, cases in test.items():
@@ -116,5 +130,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", action="store_true")
     parser.add_argument("--concept", action="store_true")
+    parser.add_argument("--distilled", action="store_true")
     args = parser.parse_args()
-    main(args.scale, args.concept)
+    main(args.scale, args.concept, args.distilled)

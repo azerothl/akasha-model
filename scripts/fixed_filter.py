@@ -8,8 +8,10 @@ from akasha_model.shared import PreparedShared
 
 class FixedFilter(PreparedShared):
     @torch.inference_mode()
-    def __init__(self, model, questions, groups):
-        super().__init__(model, questions, groups)
+    def __init__(self, model, questions, groups, *, canonical_choice=True, graph=True):
+        if not graph:
+            raise ValueError("fixed filter requires replay")
+        super().__init__(model, questions, groups, canonical_choice=canonical_choice)
         if self.device.type != "cuda":
             raise ValueError("CUDA required for fixed replay")
         with torch.cuda.device(self.device):
