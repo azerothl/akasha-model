@@ -18,6 +18,8 @@ The public comparison for this shape of model is TypeSafe [Jev](https://typesafe
 
 **Documentation.** Start with [Learn](docs/documentalist/learn/README.md) or browse the [Reference](docs/README.md). The [Documentalist profile](.documentalist/import.json) imports the full `docs` tree, with the dedicated Learn and Blog folders assigned to their own tabs. When updating a linked space, apply the profile in the GitHub import form for that space before refreshing its publication.
 
+Experimental [linked decisions and adaptive refinement](docs/hybrid-decisions.md) are opt-in. See the [paired comparison](docs/hybrid-results.md) and [simulator and game results](docs/hybrid-transfer.md). The default gate is unchanged.
+
 ## Try it (Path A, ~30 seconds)
 
 No torch, no Hub download, no side effects. From a repository checkout:
