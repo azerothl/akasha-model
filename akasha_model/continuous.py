@@ -26,7 +26,7 @@ class PreparedSchema:
             or base.encoder.max_len != 160
         ):
             raise ValueError("requires evaluation Tiny MASK with length 160")
-        if self.hybrid and model.variant not in ("continuous", "robust"):
+        if self.hybrid and model.variant not in ("continuous", "robust", "filtered", "bound"):
             raise ValueError("only continuous hybrids support prepared inference")
         self.device = next(model.parameters()).device
         if graph and self.device.type != "cuda":
@@ -69,7 +69,7 @@ class PreparedSchema:
             fixed["keys"] = keys
         self.b = {k: v.to(self.device) for k, v in fixed.items()}
         self.feature_ids = None
-        if self.hybrid and model.variant == "robust":
+        if self.hybrid and model.variant in ("robust", "filtered", "bound"):
             self.feature_ids = features("").to(self.device)
             self.b["features"] = self.feature_ids.expand(len(names), -1)
         self.ids = self.pack("").to(self.device)
@@ -112,7 +112,9 @@ class PreparedSchema:
         ids = self.pack(state)
         with self.lock:
             if self.feature_ids is not None:
-                self.feature_ids.copy_(features(state), non_blocking=True)
+                self.feature_ids.copy_(
+                    features(state, bind=self.model.variant == "bound"), non_blocking=True
+                )
             self.ids.copy_(ids, non_blocking=True)
             if self.graph is None:
                 out = self._forward()

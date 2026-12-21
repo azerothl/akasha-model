@@ -15,6 +15,7 @@ from akasha_model.hybrid_codes import pretrain, semantic_key
 from akasha_model.hybrid_loss import Weights
 from akasha_model.multitask import validate_multi
 from akasha_model.robust import features
+from akasha_model.selective import calibrate, confidence
 
 
 def encode(rows, views):
@@ -60,15 +61,29 @@ def evaluate(model, cal, test, workflows):
         qtype=torch.cat([b["qtype"] for b in cal]),
     )
     model.set_temperature(fit_temperature(logits, cb))
+    threshold = calibrate(
+        torch.cat(
+            [
+                confidence(predict(model, b).softmax(-1).reshape(-1, 5, b["target"].size(1)))
+                for b in cal
+            ]
+        )
+    )
+    accepted = []
     hits = []
     briers = []
     for b in test:
         x = {k: v for k, v in b.items() if k not in ("target", "label")}
         p = canonical(predict(model, x).softmax(-1), x)
+        accepted.append((confidence(p.reshape(-1, 5, p.size(1))) >= threshold).cpu())
         hits.append((p.argmax(-1) == b["label"]).reshape(-1, 5).cpu())
         briers.append((p - b["target"]).square().sum(-1).cpu())
     h = torch.cat(hits).numpy()
+    keep = torch.cat(accepted).numpy()
     return dict(
+        threshold=threshold,
+        accepted=int(keep.sum()),
+        kept_exact=int(h[keep].all(1).sum()),
         exact=h.all(1).mean(),
         field=h.mean(),
         brier=torch.cat(briers).mean().item(),
@@ -81,6 +96,7 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--robust", action="store_true")
+    parser.add_argument("--filtered", action="store_true")
     args = parser.parse_args()
     folder = args.folder
 
@@ -96,10 +112,11 @@ def main():
     cal = chunks(rows[::6], 8, 1)
     test = chunks(held, 8, 1)
     workflows = np.array([r["workflow"] for r in held])
-    other = "robust" if args.robust else "v1"
-    diffs = {"continuous": [], other: []}
+    other = "filtered" if args.filtered else "robust" if args.robust else "v1"
+    control = "robust" if args.filtered else "continuous"
+    diffs = {control: [], other: []}
     for seed in SEEDS:
-        for name in ("v0", "continuous", other):
+        for name in ("v0", control, other):
             torch.manual_seed(seed)
             m = DecisionModel(
                 TinyEncoder(hidden_size=32, layers=1, max_len=384, dropout=0.0),
@@ -108,7 +125,9 @@ def main():
             ).cuda()
             if name != "v0":
                 m = Hybrid(m, name).cuda()
-            if name in ("continuous", "robust"):
+            if name == "filtered":
+                m.residual.fit_prior(row["context"] for i, row in enumerate(rows) if i % 6)
+            if name in ("continuous", "robust", "filtered"):
                 pretrain(m.generator.tokenizer, training, len(training))
             train(m, training.copy(), seed, len(training) * args.epochs, Weights(coherence=0))
             result, hits = evaluate(m, cal, test, workflows)
@@ -119,9 +138,9 @@ def main():
             print(json.dumps(dict(seed=seed, arm=name, **result)), flush=True)
     for name in diffs:
         print(json.dumps(dict(arm=name, paired=paired(np.mean(diffs[name], 0)))), flush=True)
-    comparison = "robust" if args.robust else "linked"
-    delta = np.mean(diffs["continuous"], 0) - np.mean(diffs[other], 0)
-    print(json.dumps({f"continuous_minus_{comparison}": paired(delta)}), flush=True)
+    comparison = other if other != "v1" else "linked"
+    delta = np.mean(diffs[control], 0) - np.mean(diffs[other], 0)
+    print(json.dumps({f"{control}_minus_{comparison}": paired(delta)}), flush=True)
 
 
 if __name__ == "__main__":

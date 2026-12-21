@@ -50,7 +50,17 @@ class Hybrid(nn.Module):
         super().__init__()
         if depth not in (1, 2, 4) or (depth != 1 and variant not in ("v2", "untied")):
             raise ValueError("unsupported refinement budget")
-        if variant not in ("v1", "v2", "untied", "v3", "v4", "continuous", "robust"):
+        if variant not in (
+            "v1",
+            "v2",
+            "untied",
+            "v3",
+            "v4",
+            "continuous",
+            "robust",
+            "filtered",
+            "bound",
+        ):
             raise ValueError("unknown variant")
         self.depth = depth
         self.base = base
@@ -60,13 +70,15 @@ class Hybrid(nn.Module):
 
         if variant == "v3":
             self.routes = Routes(width, paths or {})
-        if variant in ("v4", "continuous", "robust"):
-            self.generator = Generator(width, variant in ("continuous", "robust"))
-        if variant == "robust":
+        if variant in ("v4", "continuous", "robust", "filtered", "bound"):
+            self.generator = Generator(
+                width, variant in ("continuous", "robust", "filtered", "bound")
+            )
+        if variant in ("robust", "filtered", "bound"):
             from .robust import ContextResidual
 
             base.encoder.local_options = True
-            self.residual = ContextResidual(width)
+            self.residual = ContextResidual(width, filtered=variant in ("filtered", "bound"))
         self.extra = nn.ModuleList(
             nn.MultiheadAttention(width, 1, batch_first=True)
             for _ in range(depth - 1)
@@ -77,9 +89,13 @@ class Hybrid(nn.Module):
         self.base.set_temperature(t)
 
     def encode(self, b):
+        mask = b["attention_mask"]
+        if self.variant in ("filtered", "bound"):
+            # Schema-first Tiny only. Route state through the learned filter.
+            mask = mask.bool() & (b["input_ids"].eq(2).long().cumsum(1) < 2)
         return self.base.option_features(
             b["input_ids"],
-            b["attention_mask"],
+            mask,
             b["marker_pos"],
             b["marker_mask"],
             b["qtype"],
@@ -99,7 +115,7 @@ class Hybrid(nn.Module):
 
     def _trace_unchecked(self, b, aux=None):
         x = self.encode(b)
-        if self.variant == "robust":
+        if self.variant in ("robust", "filtered", "bound"):
             x = self.residual(x, b)
         outputs = []
         for step in range(self.depth):

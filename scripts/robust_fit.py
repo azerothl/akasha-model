@@ -15,7 +15,7 @@ from akasha_model.hybrid_loss import Weights
 from akasha_model.robust import features
 
 
-def make(cases, variant=None, wide=False):
+def make(cases, variant=None, wide=False, bind=False):
     alt = []
     for c in cases:
         core = c.state.split(" id=")[0]
@@ -50,7 +50,7 @@ def make(cases, variant=None, wide=False):
     b = batch(cases, "cuda", alternate=alt)
     b["features"] = torch.stack(
         [
-            features(s)
+            features(s, bind=bind)
             for c, a in zip(cases, alt, strict=True)
             for _ in range(5)
             for s in (c.state, a)
@@ -62,25 +62,40 @@ def make(cases, variant=None, wide=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--wide", action="store_true")
-    wide = parser.parse_args().wide
-    folder = Path("runs/wide" if wide else "runs/robust")
+    parser.add_argument("--filtered", action="store_true")
+    parser.add_argument("--bound", action="store_true")
+    args = parser.parse_args()
+    args.filtered = args.filtered or args.bound
+    wide = args.wide or args.filtered
+    name = "bound" if args.bound else "filtered" if args.filtered else "robust"
+    folder = Path(
+        "runs/bound"
+        if args.bound
+        else "runs/filtered"
+        if args.filtered
+        else "runs/wide"
+        if wide
+        else "runs/robust"
+    )
     folder.mkdir(parents=True, exist_ok=True)
     cases = [dossier(i) for i in SPLITS["train"]]
     batches = [
-        make(cases[i : i + 16], v, wide)
+        make(cases[i : i + 16], v, wide, args.bound)
         for v in range(10 if wide else 4)
         for i in range(0, len(cases), 16)
     ]
-    cal = make([dossier(i) for i in SPLITS["cal"]])
+    cal = make([dossier(i) for i in SPLITS["cal"]], bind=args.bound)
     for seed in SEEDS:
         torch.manual_seed(seed)
-        m = Hybrid(tiny(), "robust").cuda()
+        m = Hybrid(tiny(), name).cuda()
+        if args.filtered:
+            m.residual.fit_prior((c.state for c in cases), bind=args.bound)
         pretrain(m.generator.tokenizer, batches)
         train(m, batches.copy(), seed, 160, Weights(coherence=0.1))
         m.eval()
         with torch.no_grad():
             m.set_temperature(fit_temperature(predict(m, cal), cal))
-        save_hybrid(m, folder / f"robust-{seed}.pt")
+        save_hybrid(m, folder / f"{name}-{seed}.pt")
         print(seed, flush=True)
 
 

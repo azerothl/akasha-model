@@ -12,6 +12,7 @@ from .hybrid_codes import DIM, semantic_key
 from .inference import _answers, _encode_request
 from .model import select_device
 from .robust import features
+from .selective import abstain, agreement
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,15 @@ class HybridScorer:
 
     @torch.inference_mode()
     def predict(
-        self, request, groups=(), *, policy=None, temperatures=None, post=None, conflicts=None
+        self,
+        request,
+        groups=(),
+        *,
+        policy=None,
+        temperatures=None,
+        post=None,
+        conflicts=None,
+        threshold=None,
     ):
         row = _encode_request(request)
         names = [q["id"] for q in row["questions"]]
@@ -69,8 +78,10 @@ class HybridScorer:
                 for j, v in enumerate(values):
                     keys[i, j] = semantic_key(q["type"], v)
             b["keys"] = keys
-            if self.model.variant == "robust":
-                b["features"] = features(row["context"]).expand(len(names), -1)
+            if self.model.variant in ("robust", "filtered", "bound"):
+                b["features"] = features(row["context"], bind=self.model.variant == "bound").expand(
+                    len(names), -1
+                )
         for k in ("target", "label"):
             del b[k]
         b = {k: v.to(self.device) for k, v in b.items()}
@@ -94,6 +105,8 @@ class HybridScorer:
                 return Result({}, passes, True)
             logits = logits / scale[b["qtype"]][:, None]
         p = torch.zeros_like(logits).scatter(1, b["option_order"], logits.softmax(-1)).cpu()
+        if abstain(p, threshold):
+            return Result({}, passes, True)
         prediction = Prediction(
             {n: p[i, : len(options[i])].tolist() for i, n in enumerate(names)},
             dict(zip(names, p.argmax(-1).tolist(), strict=True)),
@@ -102,7 +115,7 @@ class HybridScorer:
 
     def prepare(self, request, groups=(), *, graph=False):
         """Prepare continuous schema once. Rebuild if questions or weights change."""
-        if self.model.variant not in ("continuous", "robust"):
+        if self.model.variant not in ("continuous", "robust", "filtered", "bound"):
             raise ValueError("prepared scoring requires a continuous checkpoint")
         return PreparedDecisions(self, request, groups, graph)
 
@@ -123,14 +136,23 @@ class PreparedDecisions:
             scorer.model, _encode_request(request)["questions"], groups, graph=graph
         )
 
-    def predict(self, state):
+    def predict(self, state, *, threshold=None, verifier=None):
         from .primitives import DecisionRequest
 
         request = DecisionRequest(state, self.questions, self.rules)
         p = self.runner.probabilities(state)
+        passes = 4 if verifier is not None else 2
+        if verifier is not None:
+            if self.questions != verifier.questions or verifier.runner.model is self.runner.model:
+                raise ValueError("use a distinct verifier with identical questions")
+            second = verifier.runner.probabilities(state)
+            if not agreement(p, second, 0.0 if threshold is None else threshold):
+                return Result({}, passes, True)
+        elif abstain(p, threshold):
+            return Result({}, passes, True)
         names = self.runner.names
         prediction = Prediction(
             {n: p[i, : len(self.runner.options[i])].tolist() for i, n in enumerate(names)},
             dict(zip(names, p.argmax(-1).tolist(), strict=True)),
         )
-        return Result(_answers(request, prediction, self.allow_evidence), 2, False)
+        return Result(_answers(request, prediction, self.allow_evidence), passes, False)

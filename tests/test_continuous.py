@@ -9,7 +9,7 @@ from akasha_model.inference import decision_request_from_dict
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-@pytest.mark.parametrize("variant", ["continuous", "robust"])
+@pytest.mark.parametrize("variant", ["continuous", "robust", "filtered", "bound"])
 def test_prepared_state_refresh_and_order(tmp_path, device, variant):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
@@ -33,7 +33,7 @@ def test_prepared_state_refresh_and_order(tmp_path, device, variant):
         )
 
     prepared = scorer.prepare(request("initial"), groups, graph=device == "cuda")
-    for state in ("é" * 200, "a", {"file": "a[MASK]b", "é": 1}, ["short"], "é" * 200):
+    for state in ("é" * 200, "tag=yes a", {"file": "a[MASK]b", "é": 1}, ["short"], "é" * 200):
         actual = prepared.predict(state)
         ref = scorer.predict(request(state), groups)
         for key in ref.answers:
