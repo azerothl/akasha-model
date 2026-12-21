@@ -9,6 +9,7 @@ import numpy as np
 import torch
 
 from .decision import ByteTokenizer, DecisionModel, MaskCollator, TinyEncoder, collate_items, decision_logits
+from .hybrid import Hybrid,links
 from .gate import GateSignals, ToolProposal, evaluate_gate
 from .rlcd import grpo_loss
 from .tool_calling import ToolSpec
@@ -62,6 +63,7 @@ def batch(cases,device,views=2):
                         order.reverse()
                 rows.append(COLLATOR.encode_question(c.state,q,order.copy()))
     b=collate_items(rows,0)
+    b["links"]=links([(["tool","file","risk","allowed","urgent"],[["tool","file","risk","allowed"]]) for c in cases],views)
     b["group_size"]=torch.tensor([views])
     return {k:v.to(device) for k,v in b.items()}
 
@@ -106,6 +108,9 @@ def fit_temperature(logits,b):
     loss=-((logits[:,None,:]/grid[None,:,None]).log_softmax(-1)*b["target"][:,None,:]).sum(-1)
     return torch.stack([grid[loss[b["qtype"]==i].mean(0).argmin()] for i in range(3)])
 
+def predict(model,b):
+    return model(b) if isinstance(model,Hybrid) else decision_logits(model,b)
+
 def train(model,train_batches,seed,steps):
     optimizer=torch.optim.AdamW(model.parameters(),lr=.003)
     rng=random.Random(seed)
@@ -113,7 +118,7 @@ def train(model,train_batches,seed,steps):
         if step%len(train_batches)==0:
             rng.shuffle(train_batches)
         b=train_batches[step%len(train_batches)]
-        logits=decision_logits(model,b)
+        logits=predict(model,b)
         loss=grpo_loss(logits,b,.1,.1,.1)["total"]
         optimizer.zero_grad()
         loss.backward()
@@ -124,9 +129,9 @@ def train(model,train_batches,seed,steps):
 def evaluate(model,device,cal,test):
     model.eval()
     cb=batch(cal,device)
-    model.set_temperature(fit_temperature(decision_logits(model,cb),cb))
+    model.set_temperature(fit_temperature(predict(model,cb),cb))
     b=batch(test,device)
-    p=canonical(decision_logits(model,b).softmax(-1),b)
+    p=canonical(predict(model,b).softmax(-1),b)
     gold=canonical(b["target"],b)
     report,hits=summarize([c for c in test for _ in range(2)],p.view(-1,5,2,5).transpose(1,2).reshape(-1,5,5).cpu(),gold.view(-1,5,2,5).transpose(1,2).reshape(-1,5,5).cpu())
     times=[]
@@ -135,7 +140,7 @@ def evaluate(model,device,cal,test):
     for c in test[:69]:
         start=perf_counter()
         single=batch([c],device,1)
-        assess(c,decision_logits(model,single).softmax(-1).cpu())
+        assess(c,predict(model,single).softmax(-1).cpu())
         times.append(1000*(perf_counter()-start))
     report.update(ms=np.percentile(times[5:],[50,95]).tolist(),passes=1,
         peak_bytes=torch.cuda.max_memory_allocated() if device=="cuda" else None,
@@ -148,12 +153,15 @@ def main():
     parser.add_argument("--device",default="cpu")
     parser.add_argument("--steps",type=int,default=160)
     parser.add_argument("--seeds",type=int,nargs="+",default=[17,29,41])
+    parser.add_argument("--variant",default="v0")
     args=parser.parse_args()
     train_cases,cal,test=([dossier(i) for i in split] for split in SPLITS.values())
     batches=[batch(train_cases[i:i+16],args.device) for i in range(0,len(train_cases),16)]
     for seed in args.seeds:
         torch.manual_seed(seed)
         model=tiny().to(args.device)
+        if args.variant!="v0":
+            model=Hybrid(model,args.variant).to(args.device)
         train(model,batches.copy(),seed,args.steps)
         report,hits=evaluate(model,args.device,cal,test)
         print(json.dumps(dict(seed=seed,report=report,hits=hits.tolist())),flush=True)
