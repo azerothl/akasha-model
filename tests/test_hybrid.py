@@ -120,3 +120,28 @@ def test_rlcd_gradient_and_union():
     assert tuple_loss(logits,b)==0
 
 
+
+def test_compact_adaptive():
+    from akasha_model.hybrid_adaptive import Policy,adaptive
+    b=batch([dossier(3),dossier(7)],"cpu",1)
+    model=Hybrid(tiny(),"v2",4).eval()
+    sizes=[]
+    hook=model.mix.register_forward_hook(lambda m,i,o:sizes.append(len(i[0])))
+    t=torch.ones(4,3)
+    def conflict(p):
+        return torch.arange(len(p))>0
+    out,counts,stop=adaptive(model,b,5,Policy("conflict",0),t,conflict)
+    hook.remove()
+    assert sizes==[10,5] and counts.tolist()==[1,2] and not stop.any()
+    fixed=model.trace(b)
+    torch.testing.assert_close(out[5:],fixed[1][5:])
+    torch.testing.assert_close(out[:5],fixed[0][:5])
+    # Even a confidently wrong prediction may exit early. No oracle access.
+    b["target"].fill_(0)
+    assert adaptive(model,b,5,Policy("margin",1),t,conflict)[1].tolist()==[1,1]
+    assert adaptive(model,b,5,Policy("margin",0,milliseconds=0),t,conflict)[2].all()
+    assert adaptive(model,b,5,Policy("entropy",0),t,conflict)[2].all()
+    b["links"][0,0]=5
+    with pytest.raises(ValueError):
+        adaptive(model,b,5,Policy("margin",0),t,conflict)
+
