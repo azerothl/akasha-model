@@ -1,6 +1,7 @@
 """Experimental linked MASK decisions. Link scopes are explicit and request-local."""
 import torch
 from torch import nn
+from .hybrid_routes import Routes
 
 def links(requests,views=1):
     """Build padded neighbourhoods in request/question/permutation order."""
@@ -27,7 +28,7 @@ def links(requests,views=1):
     return torch.tensor([r+[-1]*(width-len(r)) for r in rows])
 
 class Hybrid(nn.Module):
-    def __init__(self,base,variant="v1",depth=1):
+    def __init__(self,base,variant="v1",depth=1,paths=None):
         super().__init__()
         if depth not in (1,2,4) or (depth!=1 and variant not in ("v2","untied")):
             raise ValueError("unsupported refinement budget")
@@ -37,6 +38,8 @@ class Hybrid(nn.Module):
         width=base.encoder.config.hidden_size
         self.mix=nn.MultiheadAttention(width,1,batch_first=True)
 
+        if variant=="v3":
+            self.routes=Routes(width,paths or {})
         self.extra=nn.ModuleList(nn.MultiheadAttention(width,1,batch_first=True) for _ in range(depth-1) if variant=="untied")
 
     def set_temperature(self,t):
@@ -56,12 +59,17 @@ class Hybrid(nn.Module):
         message=block(x,neighbours,neighbours,key_padding_mask=ids<0,need_weights=False)[0]
         return x+message*(ids.ge(0).sum(1)>1)[:,None,None]
 
-    def trace(self,b):
+    def trace(self,b,aux=None):
         x=self.encode(b)
         outputs=[]
         for step in range(self.depth):
             x=self.exchange(x,b,step)
             outputs.append(self.base.score_features(x,b["marker_mask"],b["qtype"]))
+        if self.variant=="v3":
+            bias,levels=self.routes(x,b)
+            outputs[-1]=outputs[-1]+bias
+            if aux is not None:
+                aux["levels"]=levels
         if not torch.isfinite(torch.stack(outputs)).all():
             raise FloatingPointError("nonfinite decision")
         return outputs

@@ -15,6 +15,8 @@ from .rlcd import grpo_loss
 from .tool_calling import ToolSpec
 
 TOOLS = ("read", "view", "draft", "send", "check")
+from .hybrid_routes import Routes,route_targets,route_loss
+PATHS={"read":[("inspect","file")],"view":[("inspect","file")],"draft":[("write","local"),("write","mail")],"send":[("write","mail")],"check":[("inspect","rights")]}
 CATALOG = {name: ToolSpec(name) for name in TOOLS}
 SPLITS = {"train":range(128), "cal":range(128,192), "test":range(192,320)}
 COLLATOR = MaskCollator(ByteTokenizer(),max_len=160,head_max_len=96)
@@ -64,6 +66,10 @@ def batch(cases,device,views=2):
                 rows.append(COLLATOR.encode_question(c.state,q,order.copy()))
     b=collate_items(rows,0)
     b["links"]=links([(["tool","file","risk","allowed","urgent"],[["tool","file","risk","allowed"]]) for c in cases],views)
+    with torch.random.fork_rng(devices=[]):
+        routes=Routes(32,PATHS)
+    paths=routes.membership(TOOLS,5)
+    b["paths"]=paths[b["option_order"]]*(torch.arange(len(rows))//views%5==0)[:,None,None,None]
     b["group_size"]=torch.tensor([views])
     return {k:v.to(device) for k,v in b.items()}
 
@@ -118,8 +124,11 @@ def train(model,train_batches,seed,steps):
         if step%len(train_batches)==0:
             rng.shuffle(train_batches)
         b=train_batches[step%len(train_batches)]
-        logits=predict(model,b)
+        aux={}
+        logits=model.trace(b,aux)[-1] if isinstance(model,Hybrid) else predict(model,b)
         loss=grpo_loss(logits,b,.1,.1,.1)["total"]
+        if "levels" in aux:
+            loss=loss+.2*route_loss(b,aux["levels"])
         optimizer.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
@@ -135,7 +144,15 @@ def evaluate(model,device,cal,test):
     gold=canonical(b["target"],b)
     report,hits=summarize([c for c in test for _ in range(2)],p.view(-1,5,2,5).transpose(1,2).reshape(-1,5,5).cpu(),gold.view(-1,5,2,5).transpose(1,2).reshape(-1,5,5).cpu())
     if isinstance(model,Hybrid):
-        trace=model.trace(b)
+        aux={}
+        trace=model.trace(b,aux)
+        if "levels" in aux:
+            # Tool rows are adjacent pairs in the permutation batch.
+            idx=torch.arange(len(p),device=device)//2%5==0
+            good=[t.gather(1,prob.argmax(1,keepdim=True)).flatten()[idx]>0 for t,prob in zip(route_targets(b),aux["levels"],strict=True)]
+            report["recall"]=[float(x.float().mean()) for x in good]
+            wrong=gold.gather(1,p.argmax(1,keepdim=True)).flatten()[idx]==0
+            report["propagated"]=float((wrong & ~(good[0]&good[1])).float().mean())
         report["disagreement"]=[float((x.argmax(-1)!=trace[0].argmax(-1)).float().mean()) for x in trace]
     times=[]
     if device=="cuda":
@@ -165,7 +182,7 @@ def main():
         torch.manual_seed(seed)
         model=tiny().to(args.device)
         if args.variant!="v0":
-            model=Hybrid(model,args.variant,args.depth).to(args.device)
+            model=Hybrid(model,args.variant,args.depth,PATHS).to(args.device)
         train(model,batches.copy(),seed,args.steps)
         report,hits=evaluate(model,args.device,cal,test)
         print(json.dumps(dict(seed=seed,report=report,hits=hits.tolist())),flush=True)

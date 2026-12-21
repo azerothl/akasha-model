@@ -58,3 +58,18 @@ def test_oscillation():
     assert unstable([a,a.flip(1),a]).all()
     assert not unstable([a,a,a]).any()
 
+
+def test_paths():
+    from akasha_model.hybrid_routes import Routes
+    routes=Routes(32,{"read":[("get","file"),("get","mail")],"send":[("put","mail")]})
+    assert routes.membership(["new","read"],3).sum( (1,2)).tolist()==[0,2,0]
+    assert routes.membership([],2).sum()==0
+    with pytest.raises(ValueError):
+        routes.membership(["read","read"],2)
+    b=batch([dossier(3)],"cpu",1)
+    model=Hybrid(tiny(),"v3",paths=routes.paths)
+    b["paths"]=torch.stack([routes.membership(["send","new","read"],5)]+[routes.membership([],5)]*4)
+    bias,_=routes(model.encode(b),b)
+    assert bias[0,1]==0 and bias[0,2]>0 and not bias[1:].any()
+    assert model(b).softmax(-1)[0,1]>0
+
