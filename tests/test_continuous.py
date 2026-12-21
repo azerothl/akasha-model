@@ -9,11 +9,12 @@ from akasha_model.inference import decision_request_from_dict
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_prepared_state_refresh_and_order(tmp_path, device):
+@pytest.mark.parametrize("variant", ["continuous", "robust"])
+def test_prepared_state_refresh_and_order(tmp_path, device, variant):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     path = tmp_path / "model.pt"
-    save_hybrid(Hybrid(tiny(), "continuous"), path)
+    save_hybrid(Hybrid(tiny(), variant), path)
     scorer = HybridScorer(path, device)
     groups = [["route", "risk"]]
 
@@ -67,3 +68,38 @@ def test_prepared_rejects_nonfinite_and_other_models(tmp_path):
         m.scorer[-1].bias.fill_(float("nan"))
     with pytest.raises(FloatingPointError):
         runner.probabilities("test")
+
+
+def test_raw_permutation_and_tail():
+    from akasha_model.continuous import PreparedSchema
+    from akasha_model.robust import consistency, features
+
+    m = Hybrid(tiny(), "robust").eval()
+
+    def raw(opts):
+        return PreparedSchema(
+            m,
+            [dict(id="tool", type="choice", instructions="pick", options=opts)],
+            canonical_choice=False,
+        ).probabilities("file A")
+
+    opts = ["long name", "a", "mid"]
+    torch.testing.assert_close(raw(opts), raw(opts[::-1]).flip(1), atol=1e-5, rtol=0)
+    assert not torch.equal(features("a " * 500 + "yes"), features("a " * 500 + "no"))
+    logits = torch.tensor([[1.0, -1.0], [-1.0, 1.0]])
+    assert consistency(logits, dict(option_order=torch.tensor([[0, 1], [1, 0]]))) == 0
+    assert consistency(logits, dict(option_order=torch.tensor([[0, 1], [0, 1]]))) > 0
+
+
+def test_generation_bound_and_heldout(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from scripts.choice_trials import generate, sentences
+
+    train = {p for h, p, _ in sentences() if not h}
+    held = {p for h, p, _ in sentences() if h}
+    assert len(held) == 16 and len(train) == 48 and not held & train
+    vocab = ["word", "<end>"]
+    assert generate(lambda _: [1, 0], vocab, "", 3) == (["word"] * 3, False)
+    assert generate(lambda _: [0, 1], vocab, "") == ([], True)

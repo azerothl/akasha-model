@@ -63,6 +63,10 @@ class TinyEncoder(nn.Module):
 
     def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
         positions = torch.arange(input_ids.shape[1], device=input_ids.device)
+        if getattr(self, "local_options", False):
+            from .robust import local_positions
+
+            positions = local_positions(input_ids)
         hidden = self.token(input_ids) + self.position(positions.clamp_max(self.max_len - 1))
         padding = ~attention_mask.bool()
         if self.activation_checkpointing and self.training:

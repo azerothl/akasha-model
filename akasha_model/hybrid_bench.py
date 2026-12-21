@@ -92,9 +92,9 @@ def static_features():
 KEYS, PATH_MATRIX = static_features()
 
 
-def batch(cases, device, views=2):
+def batch(cases, device, views=2, *, alternate=None):
     rows = []
-    for c in cases:
+    for i, c in enumerate(cases):
         for j, q in enumerate(questions(c)):
             order = list(range(len(q["target"])))
             for view in range(views):
@@ -102,7 +102,11 @@ def batch(cases, device, views=2):
                     random.Random(37 * c.key + j).shuffle(order)
                     if order == sorted(order):
                         order.reverse()
-                rows.append(COLLATOR.encode_question(c.state, q, order.copy()))
+                rows.append(
+                    COLLATOR.encode_question(
+                        alternate[i] if view and alternate else c.state, q, order.copy()
+                    )
+                )
     b = collate_items(rows, 0)
     b["links"] = links(
         [
@@ -190,6 +194,10 @@ def train(model, train_batches, seed, steps, weights):
         aux = {}
         logits = model.trace(b, aux)[-1] if isinstance(model, Hybrid) else predict(model, b)
         loss = objective(model, b, logits, aux, weights)
+        if getattr(model, "variant", None) == "robust":
+            from .robust import consistency
+
+            loss = loss + 0.5 * consistency(logits, b)
         optimizer.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)

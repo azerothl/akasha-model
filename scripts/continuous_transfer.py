@@ -14,6 +14,7 @@ from akasha_model.hybrid_bench import canonical, fit_temperature, paired, predic
 from akasha_model.hybrid_codes import pretrain, semantic_key
 from akasha_model.hybrid_loss import Weights
 from akasha_model.multitask import validate_multi
+from akasha_model.robust import features
 
 
 def encode(rows, views):
@@ -34,6 +35,9 @@ def encode(rows, views):
                 keys[5 * i + j, k] = semantic_key(
                     q["type"], v["name"] if isinstance(v, dict) else v
                 )
+    b["features"] = torch.stack([features(row["context"]) for row in rows]).repeat_interleave(
+        5 * views, 0
+    )
     b["links"] = links(scopes, views)
     b["keys"] = keys[torch.arange(len(keys) * views)[:, None] // views, b["option_order"]]
     return {k: v.cuda() for k, v in b.items()}
@@ -76,6 +80,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument("--robust", action="store_true")
     args = parser.parse_args()
     folder = args.folder
 
@@ -91,9 +96,10 @@ def main():
     cal = chunks(rows[::6], 8, 1)
     test = chunks(held, 8, 1)
     workflows = np.array([r["workflow"] for r in held])
-    diffs = {"continuous": [], "v1": []}
+    other = "robust" if args.robust else "v1"
+    diffs = {"continuous": [], other: []}
     for seed in SEEDS:
-        for name in ("v0", "continuous", "v1"):
+        for name in ("v0", "continuous", other):
             torch.manual_seed(seed)
             m = DecisionModel(
                 TinyEncoder(hidden_size=32, layers=1, max_len=384, dropout=0.0),
@@ -102,7 +108,7 @@ def main():
             ).cuda()
             if name != "v0":
                 m = Hybrid(m, name).cuda()
-            if name == "continuous":
+            if name in ("continuous", "robust"):
                 pretrain(m.generator.tokenizer, training, len(training))
             train(m, training.copy(), seed, len(training) * args.epochs, Weights(coherence=0))
             result, hits = evaluate(m, cal, test, workflows)
@@ -113,16 +119,9 @@ def main():
             print(json.dumps(dict(seed=seed, arm=name, **result)), flush=True)
     for name in diffs:
         print(json.dumps(dict(arm=name, paired=paired(np.mean(diffs[name], 0)))), flush=True)
-    print(
-        json.dumps(
-            dict(
-                continuous_minus_linked=paired(
-                    np.mean(diffs["continuous"], 0) - np.mean(diffs["v1"], 0)
-                )
-            )
-        ),
-        flush=True,
-    )
+    comparison = "robust" if args.robust else "linked"
+    delta = np.mean(diffs["continuous"], 0) - np.mean(diffs[other], 0)
+    print(json.dumps({f"continuous_minus_{comparison}": paired(delta)}), flush=True)
 
 
 if __name__ == "__main__":

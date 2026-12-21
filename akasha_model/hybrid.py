@@ -50,7 +50,7 @@ class Hybrid(nn.Module):
         super().__init__()
         if depth not in (1, 2, 4) or (depth != 1 and variant not in ("v2", "untied")):
             raise ValueError("unsupported refinement budget")
-        if variant not in ("v1", "v2", "untied", "v3", "v4", "continuous"):
+        if variant not in ("v1", "v2", "untied", "v3", "v4", "continuous", "robust"):
             raise ValueError("unknown variant")
         self.depth = depth
         self.base = base
@@ -60,8 +60,13 @@ class Hybrid(nn.Module):
 
         if variant == "v3":
             self.routes = Routes(width, paths or {})
-        if variant in ("v4", "continuous"):
-            self.generator = Generator(width, variant == "continuous")
+        if variant in ("v4", "continuous", "robust"):
+            self.generator = Generator(width, variant in ("continuous", "robust"))
+        if variant == "robust":
+            from .robust import ContextResidual
+
+            base.encoder.local_options = True
+            self.residual = ContextResidual(width)
         self.extra = nn.ModuleList(
             nn.MultiheadAttention(width, 1, batch_first=True)
             for _ in range(depth - 1)
@@ -94,6 +99,8 @@ class Hybrid(nn.Module):
 
     def _trace_unchecked(self, b, aux=None):
         x = self.encode(b)
+        if self.variant == "robust":
+            x = self.residual(x, b)
         outputs = []
         for step in range(self.depth):
             x = self.exchange(x, b, step)

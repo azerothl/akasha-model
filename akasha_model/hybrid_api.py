@@ -11,6 +11,7 @@ from .hybrid_adaptive import adaptive
 from .hybrid_codes import DIM, semantic_key
 from .inference import _answers, _encode_request
 from .model import select_device
+from .robust import features
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,8 @@ class HybridScorer:
                 for j, v in enumerate(values):
                     keys[i, j] = semantic_key(q["type"], v)
             b["keys"] = keys
+            if self.model.variant == "robust":
+                b["features"] = features(row["context"]).expand(len(names), -1)
         for k in ("target", "label"):
             del b[k]
         b = {k: v.to(self.device) for k, v in b.items()}
@@ -99,7 +102,7 @@ class HybridScorer:
 
     def prepare(self, request, groups=(), *, graph=False):
         """Prepare continuous schema once. Rebuild if questions or weights change."""
-        if self.model.variant != "continuous":
+        if self.model.variant not in ("continuous", "robust"):
             raise ValueError("prepared scoring requires a continuous checkpoint")
         return PreparedDecisions(self, request, groups, graph)
 
