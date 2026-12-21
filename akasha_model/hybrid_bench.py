@@ -92,11 +92,13 @@ def static_features():
 KEYS, PATH_MATRIX = static_features()
 
 
-def batch(cases, device, views=2, *, alternate=None):
+def batch(cases, device, views=2, *, alternate=None, canonical_choice=False):
     rows = []
     for i, c in enumerate(cases):
         for j, q in enumerate(questions(c)):
             order = list(range(len(q["target"])))
+            if canonical_choice and q["type"] == "choice":
+                order.sort(key=q["options"].__getitem__)
             for view in range(views):
                 if view:
                     random.Random(37 * c.key + j).shuffle(order)

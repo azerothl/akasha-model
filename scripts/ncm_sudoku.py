@@ -41,13 +41,17 @@ def boards(level, n=128):
         yield b, a
 
 
-def main(scale=False):
+def main(scale=False, concept=False):
+    scale = scale or concept
     train = [puzzle(i) for i in range(32)]
     test = {k: list(boards(k)) for k in ("easy", "medium", "hard")}
     assert not {x[1] for x in train}.intersection(a for cases in test.values() for _, a in cases)
     data = sudoku_data()
     if scale:
         from scale_fit import SIZES, model
+
+        if concept:
+            from concept_fit import model
     else:
         warm = story_batches("train", 2048)
     for seed in SEEDS:
@@ -111,4 +115,6 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--scale", action="store_true")
-    main(parser.parse_args().scale)
+    parser.add_argument("--concept", action="store_true")
+    args = parser.parse_args()
+    main(args.scale, args.concept)

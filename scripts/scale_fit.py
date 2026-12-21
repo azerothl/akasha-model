@@ -78,7 +78,8 @@ def fit(m, batches, steps, seed):
     m.eval()
 
 
-def main():
+def run(root, factory, augment, calibrate=None):
+    root.mkdir(exist_ok=True, parents=True)
     parser = argparse.ArgumentParser()
     parser.add_argument("--official", type=Path)
     folder = parser.parse_args().official
@@ -92,7 +93,7 @@ def main():
         cases = [dossier(i) for i in SPLITS["train"]]
         states = [c.state for c in cases]
         training = [
-            synth(cases[i : i + 16], v) for v in range(10) for i in range(0, len(cases), 16)
+            augment(cases[i : i + 16], v) for v in range(10) for i in range(0, len(cases), 16)
         ]
         cal = make([dossier(i) for i in SPLITS["cal"]], bind=True)
     for seed in SEEDS:
@@ -100,23 +101,25 @@ def main():
             torch.manual_seed(seed)
             m = base().cuda()
             train(m, training.copy(), seed, 3 * len(training), Weights(coherence=0))
-            torch.save(cache(m, calibration, held), ROOT / f"official-v0-{seed}.pt")
+            torch.save(cache(m, calibration, held), root / f"official-v0-{seed}.pt")
         for size in SIZES:
-            m = model(seed, size, official=folder is not None, authorization=folder is None)
+            m = factory(seed, size, official=folder is not None, authorization=folder is None)
             m.residual.fit_prior(states, bind=True)
             pretrain(m.generator.tokenizer, training, len(training) if folder else 160)
             torch.manual_seed(seed + 1)
             fit(m, training, 3 * len(training) if folder else 160, seed)
             if folder:
                 result = predict(m, calibration, held)
-                torch.save(m.state_dict(), ROOT / f"model-{size}-{seed}.pt")
+                torch.save(m.state_dict(), root / f"model-{size}-{seed}.pt")
             else:
                 with torch.no_grad():
                     m.set_temperature(fit_temperature(m(cal, 5, 2)[0], cal))
+                if calibrate:
+                    calibrate(m)
                 result = m.state_dict()
-            torch.save(result, ROOT / f"{'official-' if folder else ''}{size}-{seed}.pt")
+            torch.save(result, root / f"{'official-' if folder else ''}{size}-{seed}.pt")
             print(seed, size, flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    run(ROOT, model, synth)

@@ -46,6 +46,13 @@ class Balanced(Shared):
     weighting means its sigmoid is not a calibrated probability.
     """
 
+    reference = 0
+    balance_weight = 0.12
+    costs = (0.0, 0.005, 0.015)
+
+    def training_outputs(self, b, x, c):
+        return torch.stack([self.exit_logits(b, x, c, i) for i in range(3)], 1), 0.0
+
     def __init__(self, base, *, authorization=False):
         super().__init__(base)
         self.authorization = authorization
@@ -70,7 +77,7 @@ class Balanced(Shared):
 
     def loss(self, b, fields=5, views=2):
         x, c, route, risk, gain, hazard = self.controls(b, fields, views)
-        scores = torch.stack([self.exit_logits(b, x, c, i) for i in range(3)], 1)
+        scores, aux = self.training_outputs(b, x, c)
         if views == 1:
             decision = F.cross_entropy(scores.flatten(0, 1), b["target"].repeat_interleave(3, 0))
         else:
@@ -88,8 +95,8 @@ class Balanced(Shared):
             errors = (~valid.all(1)).float()
             bad = false_ready(scores, b, views) if self.authorization else torch.zeros_like(errors)
             quality = 0.5 * errors + 0.5 * (~valid).float().mean(1)
-            benefit = quality[..., :1] - quality
-            cost = quality + 4 * bad + scores.new_tensor([0.0, 0.005, 0.015])
+            benefit = quality[..., self.reference : self.reference + 1] - quality
+            cost = quality + 4 * bad + scores.new_tensor(self.costs)
             teacher = (-cost / 0.08).softmax(-1)
         probs = route.softmax(-1)
         routing = -(teacher * route.log_softmax(-1)).sum(-1).mean()
@@ -100,7 +107,8 @@ class Balanced(Shared):
         loss = (
             decision
             + 0.4 * routing
-            + 0.12 * balance
+            + self.balance_weight * balance
+            + aux
             + 0.025 * entropy
             + 0.3 * F.mse_loss(gain, benefit)
             + 0.25 * F.binary_cross_entropy_with_logits(risk, errors)

@@ -52,6 +52,9 @@ class Shared(Hybrid):
     def exit_logits(self, b, x, context, arm):
         if arm == 0:
             return self.base.score_features(x + self.fast(x), b["marker_mask"], b["qtype"])
+        return self.concept_logits(b, x, context, arm)[0]
+
+    def concept_logits(self, b, x, context, arm):
         # Attenuate the unfiltered byte stream in the continuous exits.
         opts = 0.15 * x + self.residual.keys(b["keys"])
         x = opts + context[:, None] + self.residual.mix(opts + context[:, None])
@@ -61,12 +64,12 @@ class Shared(Hybrid):
             x = x + self.deep(x)
             for _ in range(4):
                 x = x + 0.25 * (self.exchange(x, b) - x + self.transition(x))
-        bias, _ = self.generator(x, b)
+        bias, codes = self.generator(x, b)
         scale = 1 if self.training else self.base.temperature[b["qtype"]][:, None]
         return (
             self.base.score_features(x, b["marker_mask"], b["qtype"])
             + 0.2 * bias.masked_fill(~b["marker_mask"], 0) / scale
-        )
+        ), codes
 
     def outputs(self, b, fields=5, views=1):
         x, context, route, risk = self.start(b, fields, views)
