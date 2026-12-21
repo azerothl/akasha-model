@@ -1,0 +1,105 @@
+"""Run or summarize the preregistered pilot without committing experiment logs."""
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from akasha_model.hybrid_bench import paired
+
+
+def variants():
+    yield "v0", "v0", []
+    yield "v1", "v1", []
+    for name in ("v2", "untied"):
+        for depth in (2, 4):
+            yield f"{name}-{depth}", name, ["--depth", str(depth)]
+    for name in ("v3", "v4"):
+        for suffix, extra in (("full", []), ("ce", ["--ce"]), ("no-level", ["--levels", "0"])):
+            yield f"{name}-{suffix}", name, ["--coherence", ".1", *extra]
+        yield f"{name}-no-joint", name, []
+    yield "continuous", "continuous", ["--coherence", ".1"]
+    for name in ("v2", "v4"):
+        yield "v5-" + name, name, []
+
+
+def results(folder):
+    for name, _, _ in variants():
+        rows = [json.loads(line) for line in (folder / (name + ".jsonl")).read_text().splitlines()]
+        for cost in [0.0, 0.05] if name.startswith("v5") else [None]:
+            samples = [r for r in rows if r.get("cost") == cost]
+            if [r["seed"] for r in samples] != [17, 29, 41]:
+                raise ValueError(f"{name} incomplete or misaligned")
+            mean = {
+                key: np.mean([s["report"][key] for s in samples], axis=0)
+                for key in (
+                    "exact",
+                    "brier",
+                    "conflict",
+                    "ready",
+                    "false_ready",
+                    "ms",
+                    "passes",
+                    "parameters",
+                    "model_bytes",
+                    "fields",
+                    "brier_fields",
+                )
+            }
+            hits = np.mean([s["hits"] for s in samples], axis=0)
+            if hits.shape != (128,) or not np.isclose(hits.mean(), mean["exact"]):
+                raise ValueError("invalid paired group scores")
+            if name == "v0":
+                base, ref = hits, mean
+            delta, low, high = paired(hits - base)
+            passed = (
+                low > 0
+                and mean["brier"] <= ref["brier"] + 0.01
+                and mean["false_ready"] <= ref["false_ready"]
+                and mean["ready"] >= ref["ready"] - 0.02
+                and mean["ms"][1] <= 2 * ref["ms"][1]
+            )
+            label = name + ("-cost" if cost else "")
+            peak = max(s["report"]["peak_bytes"] or 0 for s in samples)
+            print(
+                f"| {label} | {mean['exact']:.3f} | {delta:+.3f} [{low:+.3f}, {high:+.3f}] | "
+                f"{mean['brier']:.3f} | {mean['conflict']:.3f} | {mean['ready']:.3f} | "
+                f"{round(mean['false_ready'] * 768)} | {mean['ms'][0]:.2f}/{mean['ms'][1]:.2f} | "
+                f"{mean['passes']:.2f} | {int(mean['parameters'])} | {peak / 2**20:.1f} | {'yes' if passed else 'no'} |"
+            )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--folder", type=Path, default=Path("runs/paired"))
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--report-only", action="store_true")
+    args = parser.parse_args()
+    args.folder.mkdir(exist_ok=True, parents=True)
+    if not args.report_only:
+        for name, variant, extra in variants():
+            module = "hybrid_policy_bench" if name.startswith("v5") else "hybrid_bench"
+            print(name, file=sys.stderr, flush=True)
+            with (args.folder / (name + ".jsonl")).open("w") as out:
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "akasha_model." + module,
+                        "--device",
+                        args.device,
+                        "--variant",
+                        variant,
+                        *extra,
+                    ],
+                    stdout=out,
+                    check=True,
+                )
+    results(args.folder)
+
+
+if __name__ == "__main__":
+    main()
