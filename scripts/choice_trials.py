@@ -17,7 +17,7 @@ from akasha_model.robust import features
 from examples.sudoku.puzzle import next_cell, puzzle, solve, state
 
 
-def fit(data, options, variant, device, seed):
+def choice_batches(data, options, device, seed):
     torch.manual_seed(seed)
     q = dict(id="move", type="choice", instructions="next", options=options)
     keys = torch.stack([semantic_key("choice", d) for d in options])
@@ -41,6 +41,11 @@ def fit(data, options, variant, device, seed):
             features=torch.stack([features(p) for p, _ in chunk]).repeat_interleave(2, 0),
         )
         batches.append({k: v.to(device) for k, v in b.items()})
+    return q, batches
+
+
+def fit(data, options, variant, device, seed):
+    q, batches = choice_batches(data, options, device, seed)
     m = tiny()
     if variant != "v0":
         m = Hybrid(m, variant)
