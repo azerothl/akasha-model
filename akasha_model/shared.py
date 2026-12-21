@@ -33,13 +33,15 @@ class Shared(Hybrid):
 
     def encode_context(self, b):
         x = self.encode(b)
-        words = self.residual.words(b["features"])
+        return x, self.filtered_context(b["features"])
+
+    def filtered_context(self, features):
+        words = self.residual.words(features)
         context = (
             words
-            * torch.sigmoid(self.residual.gate(b["features"]) + self.residual.relevance(words))
+            * torch.sigmoid(self.residual.gate(features) + self.residual.relevance(words))
         ).sum(1)
-        context = self.residual.context(context)
-        return x, context
+        return self.residual.context(context)
 
     def start(self, b, fields, views):
         x, context = self.encode_context(b)
