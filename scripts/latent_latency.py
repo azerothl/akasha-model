@@ -108,7 +108,7 @@ def measure(seed, decoders, packed):
     )
 
 
-def main(folder):
+def prepare(folder):
     train, _, _, rows = read(folder)
     decoders = {
         k: JointDecoder([r for r in train if r["workflow"] == k], "cuda")
@@ -142,6 +142,11 @@ def main(folder):
                 },
             )
         )
+    return decoders, packed
+
+
+def main(folder):
+    decoders, packed = prepare(folder)
     for seed in SEEDS:
         print(json.dumps(measure(seed, decoders, packed)), flush=True)
 
