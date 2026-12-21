@@ -134,6 +134,9 @@ def evaluate(model,device,cal,test):
     p=canonical(predict(model,b).softmax(-1),b)
     gold=canonical(b["target"],b)
     report,hits=summarize([c for c in test for _ in range(2)],p.view(-1,5,2,5).transpose(1,2).reshape(-1,5,5).cpu(),gold.view(-1,5,2,5).transpose(1,2).reshape(-1,5,5).cpu())
+    if isinstance(model,Hybrid):
+        trace=model.trace(b)
+        report["disagreement"]=[float((x.argmax(-1)!=trace[0].argmax(-1)).float().mean()) for x in trace]
     times=[]
     if device=="cuda":
         torch.cuda.reset_peak_memory_stats()
@@ -142,7 +145,7 @@ def evaluate(model,device,cal,test):
         single=batch([c],device,1)
         assess(c,predict(model,single).softmax(-1).cpu())
         times.append(1000*(perf_counter()-start))
-    report.update(ms=np.percentile(times[5:],[50,95]).tolist(),passes=1,
+    report.update(ms=np.percentile(times[5:],[50,95]).tolist(),passes=getattr(model,"depth",1),
         peak_bytes=torch.cuda.max_memory_allocated() if device=="cuda" else None,
         parameters=sum(x.numel() for x in model.parameters()),
         model_bytes=sum(x.numel()*x.element_size() for x in model.state_dict().values()))
@@ -154,6 +157,7 @@ def main():
     parser.add_argument("--steps",type=int,default=160)
     parser.add_argument("--seeds",type=int,nargs="+",default=[17,29,41])
     parser.add_argument("--variant",default="v0")
+    parser.add_argument("--depth",type=int,default=1)
     args=parser.parse_args()
     train_cases,cal,test=([dossier(i) for i in split] for split in SPLITS.values())
     batches=[batch(train_cases[i:i+16],args.device) for i in range(0,len(train_cases),16)]
@@ -161,7 +165,7 @@ def main():
         torch.manual_seed(seed)
         model=tiny().to(args.device)
         if args.variant!="v0":
-            model=Hybrid(model,args.variant).to(args.device)
+            model=Hybrid(model,args.variant,args.depth).to(args.device)
         train(model,batches.copy(),seed,args.steps)
         report,hits=evaluate(model,args.device,cal,test)
         print(json.dumps(dict(seed=seed,report=report,hits=hits.tolist())),flush=True)

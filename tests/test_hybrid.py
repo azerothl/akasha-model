@@ -29,3 +29,32 @@ def test_link_scope_and_order():
     b["links"]=torch.arange(10)[:,None]
     torch.testing.assert_close(model(b),decision_logits(model.base,b))
 
+
+def test_tied_refinement():
+    model=Hybrid(tiny(),"v2",4).eval()
+    b=batch([dossier(7)],"cpu",1)
+    calls=[]
+    hook=model.mix.register_forward_hook(lambda *args:calls.append(1))
+    outputs=model.trace(b)
+    hook.remove()
+    assert len(calls)==len(outputs)==4
+    first=Hybrid(tiny()).eval()
+    first.load_state_dict(model.state_dict())
+    torch.testing.assert_close(first(b),outputs[0])
+    torch.testing.assert_close(model(b),outputs[-1])
+    assert (outputs[-1][~b["marker_mask"]]==-1e4).all()
+    outputs[-1].sum().backward()
+    assert model.mix.in_proj_weight.grad.abs().sum()>0
+    with pytest.raises(ValueError):
+        Hybrid(tiny(),"v2",5)
+    with torch.no_grad():
+        model.base.scorer[-1].bias.fill_(float("nan"))
+    with pytest.raises(FloatingPointError):
+        model(b)
+
+def test_oscillation():
+    from akasha_model.hybrid import unstable
+    a=torch.tensor([[0.,1.],[1.,0.]])
+    assert unstable([a,a.flip(1),a]).all()
+    assert not unstable([a,a,a]).any()
+

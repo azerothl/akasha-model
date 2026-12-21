@@ -27,12 +27,17 @@ def links(requests,views=1):
     return torch.tensor([r+[-1]*(width-len(r)) for r in rows])
 
 class Hybrid(nn.Module):
-    def __init__(self,base,variant="v1"):
+    def __init__(self,base,variant="v1",depth=1):
         super().__init__()
+        if depth not in (1,2,4) or (depth!=1 and variant not in ("v2","untied")):
+            raise ValueError("unsupported refinement budget")
+        self.depth=depth
         self.base=base
         self.variant=variant
         width=base.encoder.config.hidden_size
         self.mix=nn.MultiheadAttention(width,1,batch_first=True)
+
+        self.extra=nn.ModuleList(nn.MultiheadAttention(width,1,batch_first=True) for _ in range(depth-1) if variant=="untied")
 
     def set_temperature(self,t):
         self.base.set_temperature(t)
@@ -40,16 +45,31 @@ class Hybrid(nn.Module):
     def encode(self,b):
         return self.base.option_features(b["input_ids"],b["attention_mask"],b["marker_pos"],b["marker_mask"],b["qtype"],b["option_ends"])
 
-    def exchange(self,x,b):
+    def exchange(self,x,b,step=0):
         ids=b["links"]
         if ids.size(1)==1:
             return x
         mask=b["marker_mask"].unsqueeze(-1)
         pool=(x*mask).sum(1)/mask.sum(1)
         neighbours=pool[ids.clamp_min(0)]
-        message=self.mix(x,neighbours,neighbours,key_padding_mask=ids<0,need_weights=False)[0]
+        block=self.extra[step-1] if self.extra and step else self.mix
+        message=block(x,neighbours,neighbours,key_padding_mask=ids<0,need_weights=False)[0]
         return x+message*(ids.ge(0).sum(1)>1)[:,None,None]
 
+    def trace(self,b):
+        x=self.encode(b)
+        outputs=[]
+        for step in range(self.depth):
+            x=self.exchange(x,b,step)
+            outputs.append(self.base.score_features(x,b["marker_mask"],b["qtype"]))
+        if not torch.isfinite(torch.stack(outputs)).all():
+            raise FloatingPointError("nonfinite decision")
+        return outputs
+
     def forward(self,b):
-        x=self.exchange(self.encode(b),b)
-        return self.base.score_features(x,b["marker_mask"],b["qtype"])
+        return self.trace(b)[-1]
+
+def unstable(outputs):
+    """Flag A-B-A winner cycles without treating steady answers as oscillations."""
+    winners=torch.stack(outputs).argmax(-1)
+    return ((winners[2:]==winners[:-2]) & (winners[1:-1]!=winners[2:])).any(0)
