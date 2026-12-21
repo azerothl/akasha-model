@@ -39,14 +39,14 @@ Numbers are means of three per-seed percentiles in ms, using canonical Choice or
 
 | Path | V0 p50 / p95 / p99 | Continuous p50 / p95 / p99 |
 |---|---|---|
-| Eager | 2.041 / 3.406 / 4.138 | 3.611 / 5.951 / 7.408 |
-| Prepared | 1.470 / 2.554 / 3.214 | 2.628 / 4.433 / 6.078 |
-| Prepared with CUDA graph | 0.484 / 0.803 / 1.067 | 0.645 / 1.205 / 1.706 |
+| Eager | 1.807 / 3.315 / 4.020 | 3.228 / 5.399 / 6.940 |
+| Prepared | 1.318 / 2.471 / 3.276 | 2.366 / 4.182 / 5.269 |
+| Prepared with CUDA graph | 0.446 / 0.756 / 1.118 | 0.607 / 0.952 / 1.378 |
 
-With the natural menu, graph p95 was .771 ms for V0 and 1.095 ms for
+With the natural menu, graph p95 was .720 ms for V0 and .889 ms for
 continuous. All winners and ready decisions agreed across execution modes.
 Maximum absolute probability difference was under 0.000002. Graph setup
-took 8–395 ms across captures including cold starts. Use this path only
+took 6–432 ms across captures including cold starts. Use this path only
 when a schema repeats. These timings supersede the sequential comparison
 for latency on this GPU. They are not a device-independent service guarantee.
 
