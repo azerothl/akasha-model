@@ -78,16 +78,16 @@ class HybridScorer:
                 for j, v in enumerate(values):
                     keys[i, j] = semantic_key(q["type"], v)
             b["keys"] = keys
-            if self.model.variant in ("robust", "filtered", "bound"):
-                b["features"] = features(row["context"], bind=self.model.variant == "bound").expand(
-                    len(names), -1
-                )
+            if self.model.variant in ("robust", "filtered", "bound", "latent"):
+                b["features"] = features(
+                    row["context"], bind=self.model.variant in ("bound", "latent")
+                ).expand(len(names), -1)
         for k in ("target", "label"):
             del b[k]
         b = {k: v.to(self.device) for k, v in b.items()}
         if policy is None:
             logits = self.model(b)
-            passes = 2 if hasattr(self.model, "generator") else self.model.depth
+            passes = self.model.depth + int(hasattr(self.model, "generator"))
         else:
             if conflicts is None or temperatures is None or post is None:
                 raise ValueError("supply a calibrated policy and conflict detector")
@@ -115,7 +115,7 @@ class HybridScorer:
 
     def prepare(self, request, groups=(), *, graph=False):
         """Prepare continuous schema once. Rebuild if questions or weights change."""
-        if self.model.variant not in ("continuous", "robust", "filtered", "bound"):
+        if self.model.variant not in ("continuous", "robust", "filtered", "bound", "latent"):
             raise ValueError("prepared scoring requires a continuous checkpoint")
         return PreparedDecisions(self, request, groups, graph)
 
@@ -141,10 +141,11 @@ class PreparedDecisions:
 
         request = DecisionRequest(state, self.questions, self.rules)
         p = self.runner.probabilities(state)
-        passes = 4 if verifier is not None else 2
+        passes = self.runner.model.depth + 1
         if verifier is not None:
             if self.questions != verifier.questions or verifier.runner.model is self.runner.model:
                 raise ValueError("use a distinct verifier with identical questions")
+            passes += verifier.runner.model.depth + 1
             second = verifier.runner.probabilities(state)
             if not agreement(p, second, 0.0 if threshold is None else threshold):
                 return Result({}, passes, True)

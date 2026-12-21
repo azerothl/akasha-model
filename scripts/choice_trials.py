@@ -44,6 +44,8 @@ def fit(data, options, variant, device, seed):
     m = tiny()
     if variant != "v0":
         m = Hybrid(m, variant)
+    if variant == "bound":
+        m.residual.fit_prior((p for p, _ in data), bind=True)
     m.to(device)
     if variant != "v0":
         pretrain(m.generator.tokenizer, batches, 80)

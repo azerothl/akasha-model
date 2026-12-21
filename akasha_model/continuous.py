@@ -26,7 +26,13 @@ class PreparedSchema:
             or base.encoder.max_len != 160
         ):
             raise ValueError("requires evaluation Tiny MASK with length 160")
-        if self.hybrid and model.variant not in ("continuous", "robust", "filtered", "bound"):
+        if self.hybrid and model.variant not in (
+            "continuous",
+            "robust",
+            "filtered",
+            "bound",
+            "latent",
+        ):
             raise ValueError("only continuous hybrids support prepared inference")
         self.device = next(model.parameters()).device
         if graph and self.device.type != "cuda":
@@ -69,7 +75,7 @@ class PreparedSchema:
             fixed["keys"] = keys
         self.b = {k: v.to(self.device) for k, v in fixed.items()}
         self.feature_ids = None
-        if self.hybrid and model.variant in ("robust", "filtered", "bound"):
+        if self.hybrid and model.variant in ("robust", "filtered", "bound", "latent"):
             self.feature_ids = features("").to(self.device)
             self.b["features"] = self.feature_ids.expand(len(names), -1)
         self.ids = self.pack("").to(self.device)
@@ -99,7 +105,7 @@ class PreparedSchema:
     def _forward(self):
         b = dict(self.b, input_ids=self.ids, attention_mask=self.ids.ne(0))
         if self.hybrid:
-            logits = self.model._trace_unchecked(b)[-1]
+            logits = self.model._trace_unchecked(b, final_only=True)[-1]
         else:
             logits = decision_logits(self.model, b)
         # A single -inf would silently become a zero probability. Propagate
@@ -113,7 +119,8 @@ class PreparedSchema:
         with self.lock:
             if self.feature_ids is not None:
                 self.feature_ids.copy_(
-                    features(state, bind=self.model.variant == "bound"), non_blocking=True
+                    features(state, bind=self.model.variant in ("bound", "latent")),
+                    non_blocking=True,
                 )
             self.ids.copy_(ids, non_blocking=True)
             if self.graph is None:

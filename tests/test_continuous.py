@@ -9,12 +9,12 @@ from akasha_model.inference import decision_request_from_dict
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-@pytest.mark.parametrize("variant", ["continuous", "robust", "filtered", "bound"])
+@pytest.mark.parametrize("variant", ["continuous", "robust", "filtered", "bound", "latent"])
 def test_prepared_state_refresh_and_order(tmp_path, device, variant):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     path = tmp_path / "model.pt"
-    save_hybrid(Hybrid(tiny(), variant), path)
+    save_hybrid(Hybrid(tiny(), variant, 4 if variant == "latent" else 1), path)
     scorer = HybridScorer(path, device)
     groups = [["route", "risk"]]
 

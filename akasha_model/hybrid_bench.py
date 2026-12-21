@@ -194,7 +194,7 @@ def train(model, train_batches, seed, steps, weights):
         aux = {}
         logits = model.trace(b, aux)[-1] if isinstance(model, Hybrid) else predict(model, b)
         loss = objective(model, b, logits, aux, weights)
-        if getattr(model, "variant", None) in ("robust", "filtered", "bound"):
+        if getattr(model, "variant", None) in ("robust", "filtered", "bound", "latent"):
             from .robust import consistency
 
             loss = loss + 0.5 * consistency(logits, b)

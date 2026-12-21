@@ -48,7 +48,7 @@ def links(requests, views=1):
 class Hybrid(nn.Module):
     def __init__(self, base, variant="v1", depth=1, paths=None):
         super().__init__()
-        if depth not in (1, 2, 4) or (depth != 1 and variant not in ("v2", "untied")):
+        if depth not in (1, 2, 4) or (depth != 1 and variant not in ("v2", "untied", "latent")):
             raise ValueError("unsupported refinement budget")
         if variant not in (
             "v1",
@@ -60,6 +60,7 @@ class Hybrid(nn.Module):
             "robust",
             "filtered",
             "bound",
+            "latent",
         ):
             raise ValueError("unknown variant")
         self.depth = depth
@@ -70,15 +71,19 @@ class Hybrid(nn.Module):
 
         if variant == "v3":
             self.routes = Routes(width, paths or {})
-        if variant in ("v4", "continuous", "robust", "filtered", "bound"):
+        if variant in ("v4", "continuous", "robust", "filtered", "bound", "latent"):
             self.generator = Generator(
-                width, variant in ("continuous", "robust", "filtered", "bound")
+                width, variant in ("continuous", "robust", "filtered", "bound", "latent")
             )
-        if variant in ("robust", "filtered", "bound"):
+        if variant in ("robust", "filtered", "bound", "latent"):
             from .robust import ContextResidual
 
             base.encoder.local_options = True
             self.residual = ContextResidual(width, filtered=variant in ("filtered", "bound"))
+        if variant == "latent":
+            self.transition = nn.Sequential(
+                nn.LayerNorm(width), nn.Linear(width, width), nn.GELU(), nn.Linear(width, width)
+            )
         self.extra = nn.ModuleList(
             nn.MultiheadAttention(width, 1, batch_first=True)
             for _ in range(depth - 1)
@@ -113,14 +118,19 @@ class Hybrid(nn.Module):
         message = block(x, neighbours, neighbours, key_padding_mask=ids < 0, need_weights=False)[0]
         return x + message * (ids.ge(0).sum(1) > 1)[:, None, None]
 
-    def _trace_unchecked(self, b, aux=None):
+    def _trace_unchecked(self, b, aux=None, *, final_only=False):
         x = self.encode(b)
-        if self.variant in ("robust", "filtered", "bound"):
+        if self.variant in ("robust", "filtered", "bound", "latent"):
             x = self.residual(x, b)
         outputs = []
         for step in range(self.depth):
-            x = self.exchange(x, b, step)
-            outputs.append(self.base.score_features(x, b["marker_mask"], b["qtype"]))
+            if self.variant == "latent":
+                mixed = self.exchange(x, b, step)
+                x = x + 0.25 * (mixed - x + self.transition(mixed))
+            else:
+                x = self.exchange(x, b, step)
+            if not final_only or step + 1 == self.depth:
+                outputs.append(self.base.score_features(x, b["marker_mask"], b["qtype"]))
         # Calibrate the complete decision, including residual route/code logits.
         scale = 1.0 if self.training else self.base.temperature[b["qtype"]][:, None]
         if self.variant == "v3":
