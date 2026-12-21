@@ -67,14 +67,16 @@ def collect(model: DoomScorerV2, seed: int, count: int, device: torch.device,
 
 
 def analyse(checkpoint: Path, count: int, seed: int, batch_size: int,
-            device: torch.device, greedy: bool = False) -> dict:
+            device: torch.device, greedy: bool = False, *, routed: bool = False) -> dict:
     payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if payload.get("model_type") == "plain_conv":
         option_rows = len(payload["actions"])
         model = PlainConvPolicy(actions=option_rows, width=payload.get("width", 32)).to(device)
     else:
         option_rows = payload["model"]["options.weight"].shape[0]
-        model = DoomScorerV2(actions=option_rows, width=payload.get("width", 32),
+        from akasha_model.hybrid_vision import RoutedController
+        scorer = RoutedController if routed else DoomScorerV2
+        model = scorer(actions=option_rows, width=payload.get("width", 32),
                              rank=payload.get("rank", 32),
                              reads=payload.get("reads", 1)).to(device)
     model.load_state_dict(payload["model"])
@@ -177,8 +179,8 @@ def analyse(checkpoint: Path, count: int, seed: int, batch_size: int,
         "latency_ms": {
             "cpu": benchmark(model.cpu(), items[0], torch.device("cpu"),
                              option_ids=torch.tensor(doom_option_ids)),
-            "mps": benchmark(model.to("mps"), items[0], torch.device("mps"),
-                             option_ids=torch.tensor(doom_option_ids)),
+            **({device.type: benchmark(model.to(device), items[0], device, option_ids=option_ids)}
+            if device.type != "cpu" else {}),
         },
     }
 
