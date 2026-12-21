@@ -55,15 +55,15 @@ def cutoff(risks):
 
 
 @torch.inference_mode()
-def synthetic(timing):
-    cases = [dossier(i) for i in range(14000, 14512)]
+def synthetic(timing, *, factory=readers, start=14000, calibration=13000):
+    cases = [dossier(i) for i in range(start, start + 512)]
     target = torch.tensor(
         [[q["target"] + [0.0] * (5 - len(q["target"])) for q in questions(c)] for c in cases]
     )
     states = {key: [views(c)[key] for c in cases] for key in views(cases[0])}
     for seed in SEEDS:
         gpu()
-        funcs = readers(seed)
+        funcs = factory(seed)
         if timing:
             keys = list(funcs)
             for tag in ("clean", "mix"):
@@ -91,9 +91,14 @@ def synthetic(timing):
             continue
         for name, fn in funcs.items():
             limit = cutoff(
-                [fn(s)[2] for i in range(13000, 13064) for s in views(dossier(i)).values()]
+                [
+                    fn(s)[2]
+                    for i in range(calibration, calibration + 64)
+                    for s in views(dossier(i)).values()
+                ]
             )
             results = {}
+            reader = getattr(fn, "__self__", None)
             for key, strings in states.items():
                 probs, arms, risks = zip(*(fn(s) for s in strings), strict=True)
                 p = torch.stack(probs)
@@ -111,12 +116,18 @@ def synthetic(timing):
                     brier=float((p - target).square().sum(-1).mean()),
                     ready=int(ready.sum()),
                     wrong=int(wrong.sum()),
+                    false_ready_brier=float(np.mean((wrong - risks) ** 2)),
                     retained=int(ready[keep].sum()),
                     false_kept=int(wrong[keep].sum()),
                     usage=np.bincount(arms, minlength=3).tolist(),
                     **risk_report(errors, risks, keep),
                 )
-            if name in ("shared", "ncm"):
+                if getattr(getattr(reader, "model", None), "authorization", False):
+                    # The score targets gate mistakes, not tuple errors.
+                    del results[key]["risk_brier"]
+                else:
+                    del results[key]["false_ready_brier"]
+            if isinstance(reader, PreparedShared):
                 menus = schema()
                 for q in menus[:2]:
                     q["options"] = list(reversed(q["options"]))
@@ -155,16 +166,23 @@ def synthetic(timing):
             )
 
 
-def official(folder):
+def official(
+    folder,
+    *,
+    names=("v0", "shared", "ncm"),
+    root=OUT,
+    prefix="official-v2-",
+    comparisons=(("shared", "v0"), ("ncm", "v0"), ("ncm", "shared")),
+):
     from route_fit import read
 
     test = read(folder)[-1]
     workflows = np.array([r["workflow"] for r in test])
     scores = {}
     for seed in SEEDS:
-        for name in ("v0", "shared", "ncm"):
+        for name in names:
             data = torch.load(
-                OUT / f"official-v2-{name}-{seed}.pt", weights_only=True, map_location="cpu"
+                root / f"{prefix}{name}-{seed}.pt", weights_only=True, map_location="cpu"
             )
             p = data["p"]
             risk = data.get("risk", 1 - confidence(p)).numpy()
@@ -188,7 +206,7 @@ def official(folder):
                     )
                 )
             )
-    for a, b in (("shared", "v0"), ("ncm", "v0"), ("ncm", "shared")):
+    for a, b in comparisons:
         print(
             json.dumps(
                 dict(comparison=[a, b], delta=paired(np.mean(scores[a], 0) - np.mean(scores[b], 0)))

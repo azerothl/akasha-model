@@ -41,23 +41,28 @@ def boards(level, n=128):
         yield b, a
 
 
-def main():
+def main(scale=False):
     train = [puzzle(i) for i in range(32)]
     test = {k: list(boards(k)) for k in ("easy", "medium", "hard")}
     assert not {x[1] for x in train}.intersection(a for cases in test.values() for _, a in cases)
     data = sudoku_data()
-    warm = story_batches("train", 2048)
+    if scale:
+        from scale_fit import SIZES, model
+    else:
+        warm = story_batches("train", 2048)
     for seed in SEEDS:
-        for name in ("ascending", "v0", "shared", "ncm", "four"):
+        for name in (
+            ("v0", *SIZES, "four") if scale else ("ascending", "v0", "shared", "ncm", "four")
+        ):
             if name == "ascending" and seed != SEEDS[0]:
                 continue
             score = runner = rank4 = None
             if name == "v0":
                 score = fit(data.copy(), list("123456789"), name, "cuda", seed)
-            if name in ("shared", "ncm"):
+            if name in ("shared", "ncm") or isinstance(name, int):
                 torch.manual_seed(seed)
                 q, batches = choice_batches(data.copy(), list("123456789"), "cuda", seed)
-                m = Shared(tiny()).cuda()
+                m = model(seed, name) if scale else Shared(tiny()).cuda()
                 m.residual.fit_prior((p for p, _ in data), bind=True)
                 pretrain(m.generator.tokenizer, batches, 80)
                 if name == "ncm":
@@ -102,4 +107,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--scale", action="store_true")
+    main(parser.parse_args().scale)

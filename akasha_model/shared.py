@@ -31,16 +31,20 @@ class Shared(Hybrid):
         self.deep = nn.Linear(width, width)
         self.variant = "shared"
 
-    def start(self, b, fields, views):
+    def encode_context(self, b):
         x = self.encode(b)
-        mask = b["marker_mask"].unsqueeze(-1)
-        h = (x * mask).sum(1) / mask.sum(1)
         words = self.residual.words(b["features"])
         context = (
             words
             * torch.sigmoid(self.residual.gate(b["features"]) + self.residual.relevance(words))
         ).sum(1)
         context = self.residual.context(context)
+        return x, context
+
+    def start(self, b, fields, views):
+        x, context = self.encode_context(b)
+        mask = b["marker_mask"].unsqueeze(-1)
+        h = (x * mask).sum(1) / mask.sum(1)
         z = torch.cat((h, context), -1).reshape(-1, fields, views, h.size(1) * 2).mean(1)
         route, risk = self.control(z).chunk(2, -1)
         return x, context, route, risk
