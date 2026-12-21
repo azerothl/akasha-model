@@ -2,6 +2,7 @@
 import torch
 from torch import nn
 from .hybrid_routes import Routes
+from .hybrid_codes import Generator
 
 def links(requests,views=1):
     """Build padded neighbourhoods in request/question/permutation order."""
@@ -32,6 +33,8 @@ class Hybrid(nn.Module):
         super().__init__()
         if depth not in (1,2,4) or (depth!=1 and variant not in ("v2","untied")):
             raise ValueError("unsupported refinement budget")
+        if variant not in ("v1","v2","untied","v3","v4","continuous"):
+            raise ValueError("unknown variant")
         self.depth=depth
         self.base=base
         self.variant=variant
@@ -40,6 +43,8 @@ class Hybrid(nn.Module):
 
         if variant=="v3":
             self.routes=Routes(width,paths or {})
+        if variant in ("v4","continuous"):
+            self.generator=Generator(width,variant=="continuous")
         self.extra=nn.ModuleList(nn.MultiheadAttention(width,1,batch_first=True) for _ in range(depth-1) if variant=="untied")
 
     def set_temperature(self,t):
@@ -70,6 +75,11 @@ class Hybrid(nn.Module):
             outputs[-1]=outputs[-1]+bias
             if aux is not None:
                 aux["levels"]=levels
+        if hasattr(self,"generator"):
+            bias,codes=self.generator(x,b)
+            outputs[-1]=outputs[-1]+.2*bias.masked_fill(~b["marker_mask"],0)
+            if aux is not None:
+                aux["codes"]=codes
         if not torch.isfinite(torch.stack(outputs)).all():
             raise FloatingPointError("nonfinite decision")
         return outputs
@@ -81,3 +91,20 @@ def unstable(outputs):
     """Flag A-B-A winner cycles without treating steady answers as oscillations."""
     winners=torch.stack(outputs).argmax(-1)
     return ((winners[2:]==winners[:-2]) & (winners[1:-1]!=winners[2:])).any(0)
+
+def save_hybrid(model,path):
+    torch.save(dict(version=1,variant=model.variant,depth=model.depth,
+        pooling=model.base.option_pooling,
+        paths=model.routes.paths if hasattr(model,"routes") else None,
+        state=model.state_dict()),path)
+
+def load_hybrid(path,base):
+    record=torch.load(path,map_location="cpu",weights_only=True)
+    if record.get("version")!=1 or record.get("pooling")!=base.option_pooling:
+        raise ValueError("incompatible hybrid checkpoint")
+    model=Hybrid(base,record["variant"],record["depth"],record["paths"])
+    model.load_state_dict(record["state"],strict=True)
+    if hasattr(model,"generator"):
+        model.generator.tokenizer.requires_grad_(False)
+    return model.eval()
+

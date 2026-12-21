@@ -15,6 +15,7 @@ from .rlcd import grpo_loss
 from .tool_calling import ToolSpec
 
 TOOLS = ("read", "view", "draft", "send", "check")
+from .hybrid_codes import pretrain,reconstruction,semantic_key
 from .hybrid_routes import Routes,route_targets,route_loss
 PATHS={"read":[("inspect","file")],"view":[("inspect","file")],"draft":[("write","local"),("write","mail")],"send":[("write","mail")],"check":[("inspect","rights")]}
 CATALOG = {name: ToolSpec(name) for name in TOOLS}
@@ -53,6 +54,17 @@ def questions(case):
         field["target"]=[sum(v[j]==i for v in case.valid)/len(case.valid) for i in range(width)]
     return fields
 
+def static_features():
+    with torch.random.fork_rng(devices=[]):
+        paths=Routes(32,PATHS).membership(TOOLS,5)
+    keys=torch.zeros(5,5,16)
+    for j,names in enumerate((TOOLS,("A","B"),("low","mid","high"),("false","true"),("false","true"))):
+        for i,name in enumerate(names):
+            keys[j,i]=semantic_key(("choice","choice","score","noul","noul")[j],name)
+    return keys,paths
+
+KEYS,PATH_MATRIX=static_features()
+
 def batch(cases,device,views=2):
     rows=[]
     for c in cases:
@@ -66,10 +78,9 @@ def batch(cases,device,views=2):
                 rows.append(COLLATOR.encode_question(c.state,q,order.copy()))
     b=collate_items(rows,0)
     b["links"]=links([(["tool","file","risk","allowed","urgent"],[["tool","file","risk","allowed"]]) for c in cases],views)
-    with torch.random.fork_rng(devices=[]):
-        routes=Routes(32,PATHS)
-    paths=routes.membership(TOOLS,5)
-    b["paths"]=paths[b["option_order"]]*(torch.arange(len(rows))//views%5==0)[:,None,None,None]
+    field=torch.arange(len(rows))//views%5
+    b["keys"]=KEYS[field[:,None],b["option_order"]]
+    b["paths"]=PATH_MATRIX[b["option_order"]]*(field==0)[:,None,None,None]
     b["group_size"]=torch.tensor([views])
     return {k:v.to(device) for k,v in b.items()}
 
@@ -129,6 +140,8 @@ def train(model,train_batches,seed,steps):
         loss=grpo_loss(logits,b,.1,.1,.1)["total"]
         if "levels" in aux:
             loss=loss+.2*route_loss(b,aux["levels"])
+        if "codes" in aux:
+            loss=loss+.1*model.generator.supervision(aux["codes"],b)
         optimizer.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
@@ -154,6 +167,8 @@ def evaluate(model,device,cal,test):
             wrong=gold.gather(1,p.argmax(1,keepdim=True)).flatten()[idx]==0
             report["propagated"]=float((wrong & ~(good[0]&good[1])).float().mean())
         report["disagreement"]=[float((x.argmax(-1)!=trace[0].argmax(-1)).float().mean()) for x in trace]
+    if hasattr(model,"generator"):
+        report["reconstruction"]=reconstruction(model.generator.tokenizer,b)
     times=[]
     if device=="cuda":
         torch.cuda.reset_peak_memory_stats()
@@ -183,6 +198,8 @@ def main():
         model=tiny().to(args.device)
         if args.variant!="v0":
             model=Hybrid(model,args.variant,args.depth,PATHS).to(args.device)
+        if hasattr(model,"generator"):
+            pretrain(model.generator.tokenizer,batches)
         train(model,batches.copy(),seed,args.steps)
         report,hits=evaluate(model,args.device,cal,test)
         print(json.dumps(dict(seed=seed,report=report,hits=hits.tolist())),flush=True)

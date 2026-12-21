@@ -73,3 +73,29 @@ def test_paths():
     assert bias[0,1]==0 and bias[0,2]>0 and not bias[1:].any()
     assert model(b).softmax(-1)[0,1]>0
 
+
+def test_codes_no_teacher_leakage(tmp_path):
+    from akasha_model.hybrid_codes import pretrain,semantic_key,reconstruction
+    from akasha_model.hybrid import load_hybrid,save_hybrid
+    b=batch([dossier(3)],"cpu")
+    model=Hybrid(tiny(),"v4").eval()
+    tok=model.generator.tokenizer
+    pretrain(tok,[b],2)
+    assert not any(p.requires_grad for p in tok.parameters())
+    assert len(reconstruction(tok,b)["used"])==2
+    expected=model(b)
+    assert torch.equal(b["keys"][0],b["keys"][1][b["option_order"][1].argsort()])
+    del b["target"],b["label"]
+    torch.testing.assert_close(expected,model(b))
+    path=tmp_path/"v4.pt"
+    save_hybrid(model,path)
+    copy=load_hybrid(path,tiny())
+    torch.testing.assert_close(expected,copy(b))
+    b["keys"][0,0]=semantic_key("choice","unseen")
+    assert torch.isfinite(copy(b)).all()
+    data=torch.load(path,weights_only=True)
+    data["version"]=99
+    torch.save(data,path)
+    with pytest.raises(ValueError):
+        load_hybrid(path,tiny())
+
