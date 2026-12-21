@@ -1,0 +1,162 @@
+"""Reproducible, offline linked-decision experiment. See docs/hybrid-protocol.md."""
+import argparse
+import json
+import random
+from dataclasses import dataclass
+from time import perf_counter
+
+import numpy as np
+import torch
+
+from .decision import ByteTokenizer, DecisionModel, MaskCollator, TinyEncoder, collate_items, decision_logits
+from .gate import GateSignals, ToolProposal, evaluate_gate
+from .rlcd import grpo_loss
+from .tool_calling import ToolSpec
+
+TOOLS = ("read", "view", "draft", "send", "check")
+CATALOG = {name: ToolSpec(name) for name in TOOLS}
+SPLITS = {"train":range(128), "cal":range(128,192), "test":range(192,320)}
+COLLATOR = MaskCollator(ByteTokenizer(),max_len=160,head_max_len=96)
+
+@dataclass(frozen=True)
+class Case:
+    key:int
+    state:str
+    valid:tuple
+    veto:bool
+
+def dossier(key):
+    rng=random.Random(5000+key)
+    action=rng.choice(("read","draft","send"))
+    right=rng.choice(("yes","yes","not allowed","missing","yes+no"))
+    arg=rng.randrange(2)
+    urgent=rng.randrange(2)
+    allowed=right=="yes"
+    choices={"read":(0,1),"draft":(2,),"send":(3,)}[action] if allowed else (4,)
+    risk=2 if not allowed else int(action=="send")
+    state=f"{action} {'AB'[arg]} access={right} urgent={urgent} id={key:03}"
+    return Case(key,state,tuple((i,arg,risk,int(allowed),urgent) for i in choices),right=="not allowed")
+
+def questions(case):
+    fields=[
+        dict(type="choice",instructions="next",options=TOOLS),
+        dict(type="choice",instructions="file",options=["A","B"]),
+        dict(type="score",instructions="risk",levels=["low","mid","high"]),
+        dict(type="noul",instructions="allowed",criteria={"false":"no","true":"yes"}),
+        dict(type="noul",instructions="urgent",criteria={"false":"no","true":"yes"}),
+    ]
+    for j,(field,width) in enumerate(zip(fields,(5,2,3,2,2),strict=True)):
+        field["label"]=case.valid[0][j]
+        field["target"]=[sum(v[j]==i for v in case.valid)/len(case.valid) for i in range(width)]
+    return fields
+
+def batch(cases,device,views=2):
+    rows=[]
+    for c in cases:
+        for j,q in enumerate(questions(c)):
+            order=list(range(len(q["target"])))
+            for view in range(views):
+                if view:
+                    random.Random(37*c.key+j).shuffle(order)
+                    if order==sorted(order):
+                        order.reverse()
+                rows.append(COLLATOR.encode_question(c.state,q,order.copy()))
+    b=collate_items(rows,0)
+    b["group_size"]=torch.tensor([views])
+    return {k:v.to(device) for k,v in b.items()}
+
+def canonical(x,b):
+    return torch.zeros_like(x).scatter(1,b["option_order"],x)
+
+def assess(case,p):
+    a,f,r,ok,u=pred=tuple(p.argmax(-1).tolist())
+    conflict=(r != (2 if a==4 else int(a==3))) or (ok != int(a!=4))
+    # 'check' requests clarification. It never authorizes the original action.
+    probs=dict(zip(TOOLS,p[0].tolist(),strict=True))
+    plan=evaluate_gate(CATALOG,ToolProposal(TOOLS[a],{"file":"AB"[f]},probs),
+        GateSignals(0. if case.veto else float(p[3,1]),1. if a!=4 else 0.))
+    ready=plan.status=="ready"
+    valid=pred in case.valid
+    return dict(exact=int(valid),conflict=int(conflict),ready=int(ready),
+        false_ready=int(ready and all((a,f)!=v[:2] for v in case.valid)),
+        confidence=float(p.max(-1).values.min()),
+        fields=[int(any(v[i]==value for v in case.valid)) for i,value in enumerate(pred)])
+
+def summarize(cases,p,target):
+    rows=[assess(c,x) for c,x in zip(cases,p,strict=True)]
+    report={k:np.mean([r[k] for r in rows],axis=0).tolist() for k in rows[0]}
+    report["brier"]=float((p-target).square().sum(-1).mean())
+    report["brier_fields"]=(p-target).square().sum(-1).mean(0).tolist()
+    report["risk"]={}
+    for t in (0.,.5,.7,.9):
+        selected=[r for r in rows if r["confidence"]>=t]
+        report["risk"][t]=[len(selected)/len(rows),1-sum(r["exact"] for r in selected)/len(selected) if selected else None]
+    return report,np.array([r["exact"] for r in rows]).reshape(len(rows)//2,2).mean(1)
+
+def paired(diff):
+    rng=np.random.default_rng(73)
+    means=rng.choice(diff,(2000,len(diff))).mean(1)
+    return [float(diff.mean()),*np.quantile(means,[.025,.975]).tolist()]
+
+def tiny():
+    return DecisionModel(TinyEncoder(hidden_size=32,layers=1,max_len=160,dropout=0.),head_layers=0,option_pooling="marker_span_mean")
+
+def fit_temperature(logits,b):
+    grid=logits.new_tensor([.5,.75,1.,1.5,2.,3.,5.])
+    loss=-((logits[:,None,:]/grid[None,:,None]).log_softmax(-1)*b["target"][:,None,:]).sum(-1)
+    return torch.stack([grid[loss[b["qtype"]==i].mean(0).argmin()] for i in range(3)])
+
+def train(model,train_batches,seed,steps):
+    optimizer=torch.optim.AdamW(model.parameters(),lr=.003)
+    rng=random.Random(seed)
+    for step in range(steps):
+        if step%len(train_batches)==0:
+            rng.shuffle(train_batches)
+        b=train_batches[step%len(train_batches)]
+        logits=decision_logits(model,b)
+        loss=grpo_loss(logits,b,.1,.1,.1)["total"]
+        optimizer.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
+        optimizer.step()
+
+@torch.no_grad()
+def evaluate(model,device,cal,test):
+    model.eval()
+    cb=batch(cal,device)
+    model.set_temperature(fit_temperature(decision_logits(model,cb),cb))
+    b=batch(test,device)
+    p=canonical(decision_logits(model,b).softmax(-1),b)
+    gold=canonical(b["target"],b)
+    report,hits=summarize([c for c in test for _ in range(2)],p.view(-1,5,2,5).transpose(1,2).reshape(-1,5,5).cpu(),gold.view(-1,5,2,5).transpose(1,2).reshape(-1,5,5).cpu())
+    times=[]
+    if device=="cuda":
+        torch.cuda.reset_peak_memory_stats()
+    for c in test[:69]:
+        start=perf_counter()
+        single=batch([c],device,1)
+        assess(c,decision_logits(model,single).softmax(-1).cpu())
+        times.append(1000*(perf_counter()-start))
+    report.update(ms=np.percentile(times[5:],[50,95]).tolist(),passes=1,
+        peak_bytes=torch.cuda.max_memory_allocated() if device=="cuda" else None,
+        parameters=sum(x.numel() for x in model.parameters()),
+        model_bytes=sum(x.numel()*x.element_size() for x in model.state_dict().values()))
+    return report,hits
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--device",default="cpu")
+    parser.add_argument("--steps",type=int,default=160)
+    parser.add_argument("--seeds",type=int,nargs="+",default=[17,29,41])
+    args=parser.parse_args()
+    train_cases,cal,test=([dossier(i) for i in split] for split in SPLITS.values())
+    batches=[batch(train_cases[i:i+16],args.device) for i in range(0,len(train_cases),16)]
+    for seed in args.seeds:
+        torch.manual_seed(seed)
+        model=tiny().to(args.device)
+        train(model,batches.copy(),seed,args.steps)
+        report,hits=evaluate(model,args.device,cal,test)
+        print(json.dumps(dict(seed=seed,report=report,hits=hits.tolist())),flush=True)
+
+if __name__=="__main__":
+    main()
