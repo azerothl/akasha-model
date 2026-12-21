@@ -41,7 +41,8 @@ def boards(level, n=128):
         yield b, a
 
 
-def main(scale=False, concept=False, distilled=False):
+def main(scale=False, concept=False, distilled=False, grounded=False):
+    distilled = distilled or grounded
     concept = concept or distilled
     scale = scale or concept
     train = [puzzle(i) for i in range(32)]
@@ -62,6 +63,10 @@ def main(scale=False, concept=False, distilled=False):
         from fixed_filter import FixedFilter
 
         names = ("v0", 20000, "student", "four")
+        if grounded:
+            from ground_fit import tune, upgrade
+
+            names = ("v0", 20000, "no_teacher", "grounded", "four")
     for seed in SEEDS:
         for name in names:
             if name == "ascending" and seed != SEEDS[0]:
@@ -83,10 +88,14 @@ def main(scale=False, concept=False, distilled=False):
                     runner = FixedFilter(m, [q], [], canonical_choice=False)
                     for b in batches:
                         b["weight"] = 1.0
-                    student = distill(m, batches, seed, 120)
+                    student = distill(m, batches, seed, 120, transfer=0.0 if grounded else 0.25)
                 else:
                     runner = PreparedShared(m, [q], canonical_choice=False, graph=True)
-            if name == "student":
+            if name == "grounded":
+                torch.manual_seed(seed)
+                updated = tune(upgrade(student), batches, seed, 100)
+                runner = VerifiedFilter(updated, [q], [], canonical_choice=False)
+            if name in ("student", "no_teacher"):
                 runner = VerifiedFilter(student, [q], [], canonical_choice=False)
             if name == "four":
                 rank4 = ranker(fit_refiner(train, seed, "cuda"), 4, graph=True)
@@ -131,5 +140,6 @@ if __name__ == "__main__":
     parser.add_argument("--scale", action="store_true")
     parser.add_argument("--concept", action="store_true")
     parser.add_argument("--distilled", action="store_true")
+    parser.add_argument("--grounded", action="store_true")
     args = parser.parse_args()
-    main(args.scale, args.concept, args.distilled)
+    main(args.scale, args.concept, args.distilled, args.grounded)
