@@ -92,7 +92,7 @@ class Hybrid(nn.Module):
         message = block(x, neighbours, neighbours, key_padding_mask=ids < 0, need_weights=False)[0]
         return x + message * (ids.ge(0).sum(1) > 1)[:, None, None]
 
-    def trace(self, b, aux=None):
+    def _trace_unchecked(self, b, aux=None):
         x = self.encode(b)
         outputs = []
         for step in range(self.depth):
@@ -110,6 +110,10 @@ class Hybrid(nn.Module):
             outputs[-1] = outputs[-1] + 0.2 * bias.masked_fill(~b["marker_mask"], 0) / scale
             if aux is not None:
                 aux["codes"] = codes
+        return outputs
+
+    def trace(self, b, aux=None):
+        outputs = self._trace_unchecked(b, aux)
         if not torch.isfinite(torch.stack(outputs)).all():
             raise FloatingPointError("nonfinite decision")
         return outputs

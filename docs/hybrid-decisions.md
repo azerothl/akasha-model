@@ -6,6 +6,8 @@ with known relationships. The [paired pilot](hybrid-results.md) and
 [transfer tests](hybrid-transfer.md) describe their limits. The fixtures
 are synthetic and cannot qualify an Akasha OS authorization policy (#104).
 
+See the [continuous GPU follow-up](continuous-results.md) for prepared inference, paired latency and transfer results.
+
 ## Run locally
 
 Install the dev and torch extras from the checkout. Run these commands

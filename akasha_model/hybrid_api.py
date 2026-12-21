@@ -97,5 +97,37 @@ class HybridScorer:
         )
         return Result(_answers(request, prediction, self.allow_evidence), passes, False)
 
+    def prepare(self, request, groups=(), *, graph=False):
+        """Prepare continuous schema once. Rebuild if questions or weights change."""
+        if self.model.variant != "continuous":
+            raise ValueError("prepared scoring requires a continuous checkpoint")
+        return PreparedDecisions(self, request, groups, graph)
+
     def predict_many(self, requests, **kwargs):
         return [self.predict(request, **kwargs) for request in requests]
+
+
+class PreparedDecisions:
+    """Fixed typed questions, fresh state and evidence on every prediction."""
+
+    def __init__(self, scorer, request, groups, graph):
+        from .continuous import PreparedSchema
+
+        self.questions = request.questions
+        self.rules = request.evidence_rules
+        self.allow_evidence = scorer.allow_evidence
+        self.runner = PreparedSchema(
+            scorer.model, _encode_request(request)["questions"], groups, graph=graph
+        )
+
+    def predict(self, state):
+        from .primitives import DecisionRequest
+
+        request = DecisionRequest(state, self.questions, self.rules)
+        p = self.runner.probabilities(state)
+        names = self.runner.names
+        prediction = Prediction(
+            {n: p[i, : len(self.runner.options[i])].tolist() for i, n in enumerate(names)},
+            dict(zip(names, p.argmax(-1).tolist(), strict=True)),
+        )
+        return Result(_answers(request, prediction, self.allow_evidence), 2, False)
