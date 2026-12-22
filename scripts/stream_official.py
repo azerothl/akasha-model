@@ -94,6 +94,8 @@ def model_fn(a, d, suffix, w, v, m, reader, mem, students, task=None):
             scores, success = score(
                 a, task, reader, mem, students, b.get("vec"), b.get("grams"), prior
             )
+        if "business" in b:
+            scores = students["candidates"][a].adjust(task, scores, b["business"])
         prob = scores.softmax(1)
         mass, idx = prob.max(1)
         y = d.options[idx]
@@ -174,6 +176,7 @@ class Serve:
         domains = {t: np.eye(len(self.ds))[i : i + 1] for i, t in enumerate(self.ds)}
         refinement = getattr(self.experiment, "refinement", {})
         preprocessors = getattr(self, "preprocessors", {})
+        preparers = getattr(self, "preparers", {})
         times = {a: [] for a in arms}
         outputs = {a: [] for a in arms}
         routes = {a: [] for a in arms}
@@ -194,7 +197,7 @@ class Serve:
                         alternate = self.ids.copy_(self.page, non_blocking=True)
                 start = perf_counter()
                 desc = x
-                if live and name != "v0":
+                if live and name != "v0" and name not in preparers:
                     current = preprocessors[name](row) if name in preprocessors else row
                     texts = segments(current)
                     if name in self.experiment.limited or name in self.experiment.routed:
@@ -203,7 +206,12 @@ class Serve:
                 b = prepared(a, data)
                 if alternate is not None:
                     b = dict(b, grams=alternate)
-                if live and a != "v0":
+                if name in preparers:
+                    # An early selector may need to rebuild both input paths.
+                    b = preparers[name](self, name, row, b, live)
+                    if not live:
+                        start = perf_counter()
+                elif live and a != "v0":
                     if a in E5:
                         b = dict(b, vec=self.encoder(texts, 160)[None])
                     else:

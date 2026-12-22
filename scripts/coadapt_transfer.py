@@ -37,13 +37,13 @@ def encoders(seed, tasks):
 
 
 @torch.no_grad()
-def intrinsic():
+def intrinsic(student_factory=students):
     groups = [*views(), *probes()]
     for seed in SEEDS:
         _, m, _, _, tasks = components(seed)
         mem = memory(seed, tasks)
         enc, resolvers = {}, {}
-        for name, net, _ in students(seed, sorted(tasks)):
+        for name, net, _ in student_factory(seed, sorted(tasks)):
             key = f"{name}_native-{seed}"
             enc[key] = net.encoder
             resolvers[key] = net.head.resolve

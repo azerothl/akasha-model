@@ -83,17 +83,34 @@ def training_data(parent, reference, train, inputs, readers, large):
     return data
 
 
-def fit(seed, kind, parent, reference, data, windows, views, first, mem, lesson):
+def fit(
+    seed,
+    kind,
+    parent,
+    reference,
+    data,
+    windows,
+    views,
+    first,
+    mem,
+    lesson,
+    *,
+    model=None,
+    directory=ROOT,
+    check_start=True,
+):
     torch.manual_seed(seed)
     mode = kind.split("_")[1]
-    model = initialize(kind, parent, reference, len(data))
+    if model is None:
+        model = initialize(kind, parent, reference, len(data))
     opt = optimizer(model, mode)
     model.eval()
-    with torch.no_grad():
-        for t, (_, ids, _, options, read, prior, original, _) in enumerate(data):
-            torch.testing.assert_close(
-                model.decide(t, ids, options, prior, read), original, atol=2e-5, rtol=1e-4
-            )
+    if check_start:
+        with torch.no_grad():
+            for t, (_, ids, _, options, read, prior, original, _) in enumerate(data):
+                torch.testing.assert_close(
+                    model.decide(t, ids, options, prior, read), original, atol=2e-5, rtol=1e-4
+                )
     model.train()
     words, meaning, examples = lesson
     torch.manual_seed(seed)
@@ -147,7 +164,7 @@ def fit(seed, kind, parent, reference, data, windows, views, first, mem, lesson)
     )
     torch.save(
         dict(tasks=[d[0] for d in data], kind=kind, model=model.state_dict(), bias=parent.bias),
-        ROOT / f"{kind}-{seed}.pt",
+        directory / f"{kind}-{seed}.pt",
     )
 
 

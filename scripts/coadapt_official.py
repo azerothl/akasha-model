@@ -50,7 +50,7 @@ def build(seed, ds, samples, ranker, speaker):
     return svc
 
 
-def profile(seed, name, train, data, measure, baseline):
+def profile(seed, name, train, data, measure, baseline, *, pattern_arms=KINDS):
     base = previous(seed, name, train, data, measure, baseline)
     model = PatternRisk.fit(train, data[0])
     _, state = measure(name, "pattern_" + name, data, model, PatternFields(model))
@@ -73,7 +73,7 @@ def profile(seed, name, train, data, measure, baseline):
             ),
             flush=True,
         )
-    return dict(state, pattern=True) if name in KINDS else base
+    return dict(state, pattern=True) if name in pattern_arms else base
 
 
 def policy(config, baseline):
@@ -125,9 +125,9 @@ def main(folder, frozen):
         paired_intervals(paired, PAIRS, ds, parts["test"])
 
 
-def report(official, first, second):
-    stats = compare(official, first, second, tags=TAGS)
-    if set(stats) != set(ARMS):
+def report(official, first, second, *, arms=ARMS, tags=TAGS):
+    stats = compare(official, first, second, tags=tags)
+    if set(stats) != set(arms):
         raise ValueError("unexpected candidate set")
     expected = sorted(
         (seed, split, n) for seed in SEEDS for split, n in [("noise", 400), ("shift", 96)]

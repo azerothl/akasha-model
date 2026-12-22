@@ -8,10 +8,20 @@ def upper(errors, n, alpha):
         raise ValueError("invalid counts or tail probability")
     if n == errors:
         return 1.0
+    # For larger cohorts the central binomial coefficients exceed float64.
+    # Precompute their logarithms once and evaluate only probability terms.
+    logs = None
+    if n >= 512:
+        total = math.lgamma(n + 1)
+        logs = [total - math.lgamma(i + 1) - math.lgamma(n - i + 1) for i in range(errors + 1)]
     lo, hi = 0.0, 1.0
     for _ in range(50):
         p = (lo + hi) / 2
-        cdf = sum(math.comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(errors + 1))
+        if logs is None:
+            cdf = sum(math.comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(errors + 1))
+        else:
+            yes, no = math.log(p), math.log1p(-p)
+            cdf = math.fsum(math.exp(v + i * yes + (n - i) * no) for i, v in enumerate(logs))
         if cdf > alpha:
             lo = p
         else:
