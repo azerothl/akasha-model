@@ -93,13 +93,14 @@ def single_field(seed, name, sets):
     )
 
 
-def qualify(seed, svc, items, parts, records):
-    outputs, _, _ = svc.run(items["cal"], BASE)
-    y, d = labels(parts["cal"], svc.ds)
-    gate = Gain.fit(outputs["soft"], outputs["fix"], d, y, False)
-    dispatch(svc, {"soft_open": gate})
+def qualify(seed, svc, items, parts, records, *, cascade=True):
+    if cascade:
+        outputs, _, _ = svc.run(items["cal"], BASE)
+        y, d = labels(parts["cal"], svc.ds)
+        gate = Gain.fit(outputs["soft"], outputs["fix"], d, y, False)
+        dispatch(svc, {"soft_open": gate})
     held = held_sets(seed, parts["train"], svc.ds)
-    sets = {k: [] for k in ARMS}
+    sets = {k: [] for k in svc.experiment.arms}
     for split in ("cal", "risk", "test"):
         pred, cost, routes = checked(svc, items[split], check=split == "test")
         y, domain = labels(parts[split], svc.ds)
@@ -137,7 +138,9 @@ def qualify(seed, svc, items, parts, records):
         models=params,
         gates=dict(
             soft_open=dict(weights=gate.weights.tolist(), threshold=gate.threshold, capped=False)
-        ),
+        )
+        if cascade
+        else {},
     )
 
 

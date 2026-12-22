@@ -174,17 +174,19 @@ class Vote:
 
 
 @torch.no_grad()
-def plans(seed, groups, resolvers):
+def plans(seed, groups, resolvers, model_factory=None):
     _, m, _, _, tasks = components(seed)
     mem = memory(seed, tasks)
     encoders = {}
     policies = {}
-    for origin in ("scale", "soft", "verified"):
-        net = (
-            trained(seed, origin)
-            if origin == "scale"
-            else restore(seed, origin, sorted(tasks))[0].net.encoder
-        )
+    if model_factory is None:
+        models = [("scale", trained(seed, "scale"))]
+        for origin in ("soft", "verified"):
+            models.append((origin, restore(seed, origin, sorted(tasks))[0].net.encoder))
+    else:
+        models = model_factory(seed, tasks)
+        resolvers = {"combined": resolvers["combined"]}
+    for origin, net in models:
         for tag, resolver in resolvers.items():
             key = f"{origin}_{tag}-{seed}"
             encoders[key] = net
@@ -202,7 +204,7 @@ class Agreement:
         return pred.masked_fill(pred != other, -1)
 
 
-def main(extended=False):
+def main(extended=False, model_factory=None):
     check_splits()
     train, tests = glossary()
     train.update({s: i for i, group in enumerate(LESSONS) for s in group})
@@ -229,7 +231,7 @@ def main(extended=False):
         combined = SemanticResolver(conservative, table, train, embedder=encode)
         report(seed, "combined", combined, tests)
         resolvers["combined"] = combined
-        plans(seed, groups, resolvers)
+        plans(seed, groups, resolvers, model_factory)
 
 
 if __name__ == "__main__":
