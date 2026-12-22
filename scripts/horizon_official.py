@@ -48,7 +48,7 @@ def evaluate(rows, fn):
 
 
 @torch.inference_mode()
-def run(folder, semantic=False, compact=False, structured=False):
+def run(folder, semantic=False, compact=False, structured=False, suffix=False):
     parts = partitions(folder)
     ds, packed = prepare(folder)
     y = torch.tensor([[q["label"] for q in r["questions"]] for r in parts["test"]])
@@ -83,6 +83,11 @@ def run(folder, semantic=False, compact=False, structured=False):
 
             energies = restore(seed, ds)
         arms = (*ARMS, *extra, *(("energy", "calibrated") if structured else ()))
+        if suffix:
+            from suffix_fit import restore as restore_suffix
+
+            suffixes = restore_suffix(seed, ds)
+            arms = (*arms, "suffix")
         risks = {k: [] for k in arms}
         calls = {}
         selected = {}
@@ -113,6 +118,15 @@ def run(folder, semantic=False, compact=False, structured=False):
 
                 fns["energy"] = scoring
                 fns["calibrated"] = lambda b, fn=scoring: fn(b, calibrate=True)
+            if suffix:
+
+                def conditional_fields(b, d=d, net=suffixes[task], m=m, w=old["weight"]):
+                    p, z, c = evidence(m, b)
+                    scores = net(p, z, c, d.scores(p) + w * d.bias)
+                    mass, idx = scores.softmax(1).max(1)
+                    return torch.cat((d.options[idx].float(), mass[:, None]), 1)
+
+                fns["suffix"] = conditional_fields
             rows = [r for r in parts["cal"] if r["workflow"] == task]
 
             def quality(fn, rows=rows):
@@ -193,10 +207,13 @@ if __name__ == "__main__":
     parser.add_argument("--semantic", action="store_true")
     parser.add_argument("--compact", action="store_true")
     parser.add_argument("--structured", action="store_true")
+    parser.add_argument("--suffix", action="store_true")
     args = parser.parse_args()
+    args.structured = args.structured or args.suffix
     run(
         args.folder,
         args.semantic or args.compact or args.structured,
         args.compact or args.structured,
         args.structured,
+        args.suffix,
     )

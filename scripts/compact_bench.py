@@ -90,7 +90,7 @@ def measure(seed, v, m, old, net, rows, host, truth, teacher):
             timing(view, seed, v, m, net, plans, group, ids, vec, host, contrast, outputs, k)
 
 
-def timing(view, seed, v, m, net, plans, group, ids, vec, host, contrast, outputs, k):
+def pack_cases(group, ids, vec, host):
     packed = []
     for i, b in enumerate(attach(chunks(group, 1, 1), group, 1, 1)):
         data = inputs(b)
@@ -118,6 +118,12 @@ def timing(view, seed, v, m, net, plans, group, ids, vec, host, contrast, output
                 dict(item, x=ids[i : i + 1], flags=host[i : i + 1]),
             ]
         )
+
+    return packed
+
+
+def timing(view, seed, v, m, net, plans, group, ids, vec, host, contrast, outputs, k):
+    packed = pack_cases(group, ids, vec, host)
 
     def stage(b):
         h = net.state(b["x"], filtered_evidence(m, b))
