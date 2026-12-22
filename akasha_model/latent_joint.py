@@ -5,11 +5,16 @@ from torch import nn
 from torch.nn import functional as F
 
 
+def filtered_evidence(model, b):
+    c = model.filtered_context(b["features"][::5])
+    c = c + model.project(model.sources(b["source"][::5]).sum(1))
+    return c
+
+
 def evidence(model, b):
     # The collator repeats both context tensors once per field in this path.
     x = model.encode(b)
-    c = model.filtered_context(b["features"][::5])
-    c = c + model.project(model.sources(b["source"][::5]).sum(1))
+    c = filtered_evidence(model, b)
     logits, codes = model.concept_logits(b, x, c.repeat_interleave(5, 0), 1)
     p = F.pad(logits.softmax(-1), (0, 5 - logits.shape[-1])).reshape(-1, 5, 5)
     z = torch.cat([v.softmax(-1) for v in codes], 1).reshape(-1, 5, 96)

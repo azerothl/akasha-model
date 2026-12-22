@@ -61,7 +61,14 @@ def report(seed, arm, model, phrases, contexts, actions, z, observed):
         )
 
 
-def main(folder):
+def main(folder, compact=False):
+    if compact:
+        from compact_fit import encode, student, training_data
+
+        from akasha_model.compact_world import SplitWorld
+
+        teacher = training_data()
+        (OUT.parent / "compact").mkdir(exist_ok=True)
     official = partitions(folder)["train"]
     ds = decoders(official)
     tasks = list(ds)
@@ -77,6 +84,9 @@ def main(folder):
     tests = [variants(test, i) for i in (0, 4, 5, 6)]
     vb = chunks([r for group in zip(*rows, strict=True) for r in group], 48, 1)
     bs = [batches(r) for r in rows + tests]
+    if compact:
+        phrases = torch.stack([encode(r) for r in rows])
+        held = torch.stack([encode(r) for r in tests])
     official_batches = {k: batches(obs[k]) for k in tasks}
     for seed in SEEDS:
         v, m, _, old, _ = components(seed)
@@ -107,10 +117,18 @@ def main(folder):
                     d.scores(p) + old["weight"] * d.bias,
                     tuple_index(targets, d.options),
                 )
-        for arm in ("official", "joint", "contrast"):
+        for arm in ("split",) if compact else ("official", "joint", "contrast"):
             torch.manual_seed(seed)
-            model = SharedWorld(tasks).cuda()
-            model.case.load_state_dict(load(WORLD / f"case-{seed}.pt"))
+            if compact:
+                model = SplitWorld(tasks).cuda()
+                initial = load(OUT / f"contrast-{seed}.pt")
+                assert set(initial) == set(SharedWorld(tasks).state_dict())
+                model.load_state_dict(initial, strict=False)
+                model.encoder.load_state_dict(student(*teacher))
+                model.isolate()
+            else:
+                model = SharedWorld(tasks).cuda()
+                model.case.load_state_dict(load(WORLD / f"case-{seed}.pt"))
             opt = torch.optim.AdamW(model.parameters(), lr=0.002, fused=True)
             for step in range(240):
                 task = tasks[step % len(tasks)]
@@ -132,7 +150,9 @@ def main(folder):
                         + 0.5
                         * F.binary_cross_entropy_with_logits(model.flags(h), states[i].float())
                     )
-                    if arm == "contrast":
+                    if compact:
+                        loss = loss + F.cross_entropy(model.propose(h), returns(y[i]).argmax(1))
+                    if arm in ("contrast", "split"):
                         other = (lang + 1 + step % 3) % 4
                         pair = model.state(phrases[other, i], contexts[other, i])
                         loss = loss + 0.2 * paired_loss(h, pair, states[i])
@@ -140,11 +160,12 @@ def main(folder):
                 loss.backward()
                 opt.step()
             model.eval()
-            torch.save(model.state_dict(), OUT / f"{arm}-{seed}.pt")
+            dest = OUT.parent / "compact" if compact else OUT
+            torch.save(model.state_dict(), dest / f"{arm}-{seed}.pt")
             if arm != "official":
                 report(seed, arm, model, held, t, actions, z, host)
             print(json.dumps(dict(seed=seed, trained=arm)), flush=True)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), "--compact" in sys.argv)

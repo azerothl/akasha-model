@@ -15,7 +15,7 @@ from torch.nn import functional as F
 from transition_transfer import bank, group
 
 from akasha_model.composition import independent
-from akasha_model.coverage import field_evidence, field_risk
+from akasha_model.coverage import combination_features, field_evidence, field_risk
 from akasha_model.episode import similarities
 from akasha_model.guarded_memory import decide, release_cut, support_features
 from akasha_model.hybrid_bench import predict
@@ -69,6 +69,10 @@ def assess(config, sim, tuples, params):
     a, b, c, p, gap, tried, changed = decide(net, sim, tuples, options, lex, params["base"])
     x = field_evidence(sim, options[tuples.argmax(1)], options[p.argmax(1)], a)
     gap = torch.maximum(gap, field_risk(x, params["fields"]).amax(1))
+    if "combo" in params:
+        mu, std, w = params["combo"]
+        features = combination_features(sim, options[tuples.argmax(1)], a, options[p.argmax(1)])
+        gap = torch.maximum(gap, (((features - mu) / std) @ w[:-1] + w[-1]).sigmoid())
     return a, b, c, p, gap, tried, changed
 
 
@@ -188,6 +192,7 @@ def audit(seed, meta, st, config, params, limit, conf, cut, queries):
                 )
                 ok = (pred == y[:, None]).all(2)
                 mask = novel if restricted else torch.ones_like(novel)
+                partial = (y[:, None] == opts[tuples[keep].argmax(1)]).any(1).all(1) & mask
                 accept = (gap < limit) & (p.amax(1) >= conf) & mask
                 certified = accept & (p.amax(1) >= cut)
                 print(
@@ -197,6 +202,11 @@ def audit(seed, meta, st, config, params, limit, conf, cut, queries):
                             suite="missing" if restricted else suite,
                             draw=draw,
                             exact=ok[mask].sum(0).tolist(),
+                            partial=[
+                                int(partial.sum()),
+                                int((partial & (gap >= 0.5)).sum()),
+                                int((partial & certified).sum()),
+                            ],
                             flag=int((gap[mask] >= 0.5).sum()),
                             attempts=int(tried[mask].sum()),
                             changes=int(changed[mask].sum()),

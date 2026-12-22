@@ -48,7 +48,7 @@ def evaluate(rows, fn):
 
 
 @torch.inference_mode()
-def run(folder, semantic=False):
+def run(folder, semantic=False, compact=False):
     parts = partitions(folder)
     ds, packed = prepare(folder)
     y = torch.tensor([[q["label"] for q in r["questions"]] for r in parts["test"]])
@@ -66,6 +66,18 @@ def run(folder, semantic=False):
                     )
                 )
                 extra["adapter_" + tag] = model.eval()
+        if compact:
+            from akasha_model.compact_world import SplitWorld
+
+            model = SplitWorld(ds).cuda()
+            model.load_state_dict(
+                torch.load(
+                    Path("runs/compact") / f"split-{seed}.pt",
+                    weights_only=True,
+                    map_location="cuda",
+                )
+            )
+            extra["split"] = model.eval()
         arms = (*ARMS, *extra)
         risks = {k: [] for k in arms}
         calls = {}
@@ -148,5 +160,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     parser.add_argument("--semantic", action="store_true")
+    parser.add_argument("--compact", action="store_true")
     args = parser.parse_args()
-    run(args.folder, args.semantic)
+    run(args.folder, args.semantic or args.compact, args.compact)

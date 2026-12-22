@@ -42,8 +42,8 @@ VIEWS = [
 ]
 
 
-def variants(rows, view):
-    words = VIEWS[view]
+def variants(rows, view, words=None):
+    words = words or VIEWS[view]
     mapping = dict(zip(VIEWS[0], words, strict=True))
     out = []
     for r in rows:
@@ -57,11 +57,11 @@ def variants(rows, view):
 
 
 @torch.no_grad()
-def embed():
+def embed(phrases=None):
     directory = "runs/latent/e5"
     tok = AutoTokenizer.from_pretrained(directory, local_files_only=True)
     model = AutoModel.from_pretrained(directory, local_files_only=True).cuda().eval()
-    phrases = [s for view in VIEWS for s in view]
+    phrases = phrases or [s for view in VIEWS for s in view]
     inputs = tok(["query: " + s for s in phrases], padding=True, return_tensors="pt").to("cuda")
     hidden = model(**inputs).last_hidden_state
     mask = inputs.attention_mask[..., None]

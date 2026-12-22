@@ -1,5 +1,6 @@
 """Learn missing-value detectors without consulting the test workflow or answers."""
 
+import argparse
 import json
 
 import torch
@@ -11,7 +12,7 @@ from plan_memory import assess, audit, calibrate, detector, examples, tune
 from refine_domains import extra
 from torch.nn import functional as F
 
-from akasha_model.coverage import field_evidence, field_risk
+from akasha_model.coverage import combination_features, field_evidence, field_risk
 from akasha_model.episode import similarities
 from akasha_model.iterative_memory import IterativeMemory
 
@@ -67,7 +68,27 @@ def fit(config, data, base, extra_data):
     return mu, std, w[:, :-1], w[:, -1]
 
 
+def combination(config, data, base):
+    sim, masked, tuples, y = data
+    opts = config[0][2].options
+    labels = opts[tuples.argmax(1)]
+    match = y[::2, None] == labels
+    present = match.all(2)
+    eligible = present.any(1) & (match & ~present[..., None]).any(1).all(1)
+    x = []
+    with torch.no_grad():
+        for s in (sim[::2], masked[::2]):
+            a, _, _, p, _, _, _ = assess(config, s, tuples, base)
+            x.append(combination_features(s, labels, a, opts[p.argmax(1)])[eligible])
+    if len(x[0]) < 2:
+        raise ValueError("insufficient compositional negatives")
+    return logistic(torch.cat(x), torch.arange(2 * len(x[0]), device=y.device) >= len(x[0]))
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--combination", action="store_true")
+    args = parser.parse_args()
     meta, queries = pack()
     for b in queries:
         del b["bank"]
@@ -80,6 +101,8 @@ def main():
         base = detector(config, data)
         models = fit(config, data, base, supplement(meta, st, config, seed))
         params = dict(base=base, fields=models)
+        if args.combination:
+            params["combo"] = combination(config, data, base)
         limit, conf = tune(config, data, params)
         held = examples(groups[4:], meta, st, config, m, seed)
         cut, stats = calibrate(config, held, params, limit, conf)
