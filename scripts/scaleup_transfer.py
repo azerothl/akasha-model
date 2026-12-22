@@ -28,12 +28,13 @@ from akasha_model.stream_forecast import NextContext
 DIGEST = "0bc3312acf0b9ee5ae6f4ebe9df204005ef11665d62f2d21dd04995161d7532b"
 
 
-def datasets():
+def datasets(extra=()):
     domestic = archive(ROOT / "domestic.xes.gz", DIGEST)
     for name, events, cuts, observation in (
         ("loans", traces("loans"), CUTS, 6),
         ("travel", traces("travel"), travel_cuts(), 6),
         ("domestic", domestic, travel_cuts(), 3),
+        *extra,
     ):
         rows = [
             r for seq in events if (r := example(seq, cuts, observation=observation)) is not None
@@ -67,7 +68,7 @@ def features(p, batch, pairs):
     return x.cpu().numpy(), (idx[:, 0] == y).cpu().numpy()
 
 
-def evaluate(seed, arm, domains):
+def evaluate(seed, arm, domains, directory=ROOT):
     weights, cuts = qualify({name: rows[:2] for name, rows in domains.items()})
     for i, (name, rows) in enumerate(domains.items()):
         x, y = rows[2]
@@ -101,7 +102,7 @@ def evaluate(seed, arm, domains):
             weights=torch.tensor(weights),
             cuts={k: v[0] for k, v in cuts.items()},
         ),
-        ROOT / f"risk-{arm}-{seed}.pt",
+        directory / f"risk-{arm}-{seed}.pt",
     )
 
 

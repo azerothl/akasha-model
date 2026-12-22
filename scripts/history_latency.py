@@ -25,7 +25,7 @@ from akasha_model.case_world import PLANS, returns
 from akasha_model.history_fusion import Fusion, NativeStudent, trigrams
 
 
-def transfer(groups, m, mem, student, seed):
+def transfer(groups, m, mem, student, seed, *, resolvers=None):
     plans = torch.tensor(PLANS, device="cuda")
     for name, rows, flags, y in groups:
         bs = batches(rows)
@@ -38,7 +38,8 @@ def transfer(groups, m, mem, student, seed):
         variants = student if isinstance(student, dict) else {seed: student}
         for tag, encoder in variants.items():
             events = encoder(x).masked_fill((x == 0).all(-1, keepdim=True), 0.0)
-            h, gap, known, s = mem.remember(ids, events, ctx)
+            resolver = resolvers.get(tag) if resolvers else None
+            h, gap, known, s = mem.remember(ids, events, ctx, resolver=resolver)
             rank, k, r = mem.select(h, flags, plans, gap, known)
             action = dispatch(mem, h, rank, k, plans)
             value = returns(y)
@@ -47,6 +48,8 @@ def transfer(groups, m, mem, student, seed):
             # Distilled embeddings can be overconfident on unknown temporal links.
             # Require a host-resolved snapshot before accepting a multi-event clause.
             resolved = keep & ~(x[:, :, 1] != 0).any(dim=(1, 2))
+            if resolver is not None:
+                resolved = resolved & x[:, :, 2].ne(0).any(-1).all(1)
             if name.startswith("conflict") or name == "simultaneous":
                 optimal = torch.zeros_like(keep)
             print(

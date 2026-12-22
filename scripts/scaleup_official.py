@@ -29,7 +29,7 @@ class FullPass(Experiment):
         ("plain", "select"),
     )
 
-    def students(self, seed):
+    def students(self, seed, tasks=None):
         return {
             "old": None,
             "decision": student(seed, "decision"),

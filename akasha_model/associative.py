@@ -28,18 +28,26 @@ class EventMemory(RegretWorld):
         confidence = (a * b).sum(-1)
         return (joint * w[..., None]).sum(-2), w[..., 1] * (1 - confidence)
 
-    def remember(self, x, events, c, temporal=True):
+    def remember(self, x, events, c, temporal=True, *, resolver=None):
         previous, link, current = events.unbind(-2)
         frozen, known = self.recall(x)
         changed = link.abs().sum(-1) > 0
         first, _ = self.associate(previous)
         last, similarity = self.associate(current)
-        probs, conflict = self.update(first, last, self.relation(link))
-        if not temporal:
-            probs = first.softmax(-1)
-            conflict = torch.zeros_like(conflict)
-        probs = torch.where(changed[..., None], probs, last.softmax(-1))
-        conflict = conflict.masked_fill(~changed, 0).amax(1)
+        if resolver is not None:
+            present = current.abs().sum(-1) > 0
+            probs, state = resolver(self, first, last, link, present)
+            conflict = state[..., 1:].sum(-1).amax(1)
+            # Never restore the old fact from a static lookup after a change.
+            known = known & ~changed & present
+            changed = changed | ~present
+        else:
+            probs, conflict = self.update(first, last, self.relation(link))
+            if not temporal:
+                probs = first.softmax(-1)
+                conflict = torch.zeros_like(conflict)
+            probs = torch.where(changed[..., None], probs, last.softmax(-1))
+            conflict = conflict.masked_fill(~changed, 0).amax(1)
         codes = self.plastic(x)
         native = (codes @ self.anchors.T / 0.04).softmax(-1)
         top = probs.topk(2).values

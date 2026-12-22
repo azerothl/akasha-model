@@ -117,7 +117,7 @@ def score(seed, arm, prob, data, pairs, calls=None):
     return mu, std, w, t
 
 
-def fit(seed, arm, table, data, pairs, *, directory=ROOT, forecast=None):
+def fit(seed, arm, table, data, pairs, *, directory=ROOT, forecast=None, selective=False):
     torch.manual_seed(seed)
     h = [torch.cat((table[ix].flatten(1), gaps), 1) for ix, gaps, _ in data]
     if forecast is not None:
@@ -133,23 +133,37 @@ def fit(seed, arm, table, data, pairs, *, directory=ROOT, forecast=None):
         nn.Dropout(0.15),
         nn.Linear(96, len(pairs)),
     ).cuda()
-    opt = torch.optim.AdamW(net.parameters(), lr=0.002, fused=True)
+    params = list(net.parameters())
+    if selective:
+        from akasha_model.foresight import selective_cost
+
+        # The auxiliary output shares the hidden representation without changing the label set.
+        confidence = nn.Linear(96, 1).cuda()
+        params.extend(confidence.parameters())
+    body = net[:-1]
+    opt = torch.optim.AdamW(params, lr=0.002, fused=True)
     for _ in range(320):
         idx = torch.randint(len(h[0]), (96,), device="cuda")
-        loss = F.cross_entropy(net(h[0][idx]), data[0][2][idx])
+        hidden = body(h[0][idx])
+        logits = net[-1](hidden)
+        labels = data[0][2][idx]
+        loss = F.cross_entropy(logits, labels)
+        if selective:
+            loss = loss + 0.4 * selective_cost(logits, confidence(hidden).flatten(), labels)
         opt.zero_grad()
         loss.backward()
         opt.step()
     net.eval()
     with torch.no_grad():
         prob = [net(x).softmax(1) for x in h]
+        if selective:
+            success = [confidence(body(x)).flatten() for x in h]
     params = score(seed, arm, prob, data, pairs)
-    torch.save(
-        dict(head=net.state_dict(), labels=pairs, calibration=params),
-        directory / f"bpi-{arm}-{seed}.pt",
-    )
-
-    return prob
+    state = dict(head=net.state_dict(), labels=pairs, calibration=params)
+    if selective:
+        state["confidence"] = confidence.state_dict()
+    torch.save(state, directory / f"bpi-{arm}-{seed}.pt")
+    return (prob, success) if selective else prob
 
 
 @torch.no_grad()

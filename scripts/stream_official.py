@@ -36,6 +36,7 @@ E5 = ("plain", "fusion")
 
 class Experiment:
     directory = ROOT
+    anchors = ("decision", "joint")
     base = ("v0", *E5, "decision", "context", *KINDS)
     limited = {"fast": "decision", "limited": "context", "combined": "joint"}
     routed = {"reference": "context", "open": "joint"}
@@ -53,7 +54,7 @@ class Experiment:
     def arms(self):
         return (*self.base, "adaptive", *self.routed, *self.limited)
 
-    def students(self, seed):
+    def students(self, seed, tasks=None):
         return {
             "old": None,
             "decision": student(seed, "decision"),
@@ -65,20 +66,40 @@ class Experiment:
 GRID = (0.0, 0.1, 0.25, 0.5)
 
 
-def model_fn(a, d, suffix, w, v, m, reader, mem, students):
+def score(a, task, reader, mem, students, vec, grams, prior):
+    if a in students.get("candidates", {}):
+        return students["candidates"][a](task, reader["plain"], grams, prior)
+    return residual(a, reader, mem, students, vec, grams, prior), None
+
+
+def calibration_inputs(out):
+    # A jointly learned success logit contributes an extra calibration covariate.
+    if out.shape[1] not in (11, 12):
+        raise ValueError("expected tuple, mass, five marginals and optional success")
+    mass = out[:, [5, 11]] if out.shape[1] == 12 else out[:, 5]
+    return mass, out[:, 6:11]
+
+
+def model_fn(a, d, suffix, w, v, m, reader, mem, students, task=None):
     def forward(b):
+        success = None
         if a == "v0":
             p = predict(v, b).softmax(-1)
             scores = d.scores(F.pad(p, (0, 5 - p.shape[-1])).reshape(-1, 5, 5))
         else:
             p, z, c = evidence(m, b)
             prior = suffix(p, z, c, d.scores(p) + w * d.bias)
-            scores = residual(a, reader, mem, students, b.get("vec"), b.get("grams"), prior)
+            scores, success = score(
+                a, task, reader, mem, students, b.get("vec"), b.get("grams"), prior
+            )
         prob = scores.softmax(1)
         mass, idx = prob.max(1)
         y = d.options[idx]
         marg = (prob[:, :, None] * (d.options[None] == y[:, None])).sum(1)
-        return torch.cat((y.float(), mass[:, None], marg), 1)
+        columns = [y.float(), mass[:, None], marg]
+        if success is not None:
+            columns.append(success.sigmoid()[:, None])
+        return torch.cat(columns, 1)
 
     return forward
 
@@ -96,7 +117,7 @@ def fit(rows, states, ds, readers, mem, students, experiment):
         y = tuple_index(labels, ds[t].options)
         logp = {}
         for a in (*E5, *gains):
-            s = residual(a, readers[t], mem, students, v, ids, prior)
+            s, _ = score(a, t, readers[t], mem, students, v, ids, prior)
             logp[a] = s.log_softmax(1).gather(1, y[:, None]).flatten()
         valid = torch.tensor([temporal(rows[i]["context"]) for i in ix], device="cuda")
         diff = logp["fusion"] - logp["plain"]
@@ -178,7 +199,7 @@ class Serve:
                 if fitted is not None:
                     calibrator, threshold = fitted[name]
                     raw = out.numpy()
-                    _, confidence = calibrator.predict(raw[:, 5], raw[:, 6:], domains[task])
+                    _, confidence = calibrator.predict(*calibration_inputs(raw), domains[task])
                     out = torch.from_numpy(
                         np.column_stack((raw, confidence, confidence >= threshold))
                     )
@@ -218,8 +239,26 @@ def evaluate(seed, name, sets, times, routes):
         certificate(rp[:, j], bad[:, j], (0.8, 0.9, 0.95, 0.99), alpha=0.01)[0] for j in range(5)
     ]
     threshold, bounds = certificate(rc, bad.any(1), GRID)
-    raw = certificate(risk[0], bad.any(1), GRID)[0]
+    raw_mass = risk[0] if mass.ndim == 1 else risk[0][:, 0]
+    raw = certificate(raw_mass, bad.any(1), GRID)[0]
+    test_mass = test[0] if mass.ndim == 1 else test[0][:, 0]
     hits = test[3].all(1)
+    if mass.ndim == 2:
+        learned = test[0][:, 1]
+        keep = learned >= 0.95
+        print(
+            json.dumps(
+                dict(
+                    seed=seed,
+                    selective=name,
+                    predicted_accepts=int(keep.sum()),
+                    errors=int((keep & ~hits).sum()),
+                    brier=float(np.mean((learned - hits) ** 2)),
+                    qualified=certificate(risk[0][:, 1], bad.any(1), GRID)[0],
+                )
+            ),
+            flush=True,
+        )
     print(
         json.dumps(
             dict(
@@ -228,7 +267,7 @@ def evaluate(seed, name, sets, times, routes):
                 hits=int(hits.sum()),
                 fields=int(test[3].sum()),
                 e5=sum(k in E5 for k in routes),
-                brier=float(np.mean((test[0] - hits) ** 2)),
+                brier=float(np.mean((test_mass - hits) ** 2)),
                 calibrated=float(np.mean((c - hits) ** 2)),
                 field_raw=float(np.mean((test[1] - test[3]) ** 2)),
                 field_cal=float(np.mean((p - test[3]) ** 2)),
@@ -255,7 +294,7 @@ def stress(seed, parts, ds, suffix, w, mem, readers, students, service):
         predictions = {a: np.zeros((len(rows), 5), dtype=int) for a in service.experiment.base[1:]}
         for t, (ix, v, ids, prior) in contexts(seed, split, parts, ds, suffix, w).items():
             for a in service.experiment.base[1:]:
-                s = residual(a, readers[t], mem, students, v, ids, prior)
+                s, _ = score(a, t, readers[t], mem, students, v, ids, prior)
                 predictions[a][ix] = ds[t].options[s.argmax(1)].cpu().numpy()
         tails = {k: TailGate(t) for k, t in service.cuts.items()}
         y = np.array([[q["label"] for q in r["questions"]] for r in rows])
@@ -289,10 +328,10 @@ def replay(service, items, info, seed):
         assert routes[a] == dispatch[a]
         np.testing.assert_array_equal(prev[a][:, :5], out[a][:, :5])
         h, t = fitted[a]
-        _, score = h.predict(out[a][:, 5], out[a][:, 6:11], domain)
-        np.testing.assert_allclose(score, out[a][:, 11], atol=1e-6)
-        np.testing.assert_array_equal(score >= t, out[a][:, 12].astype(bool))
-        accepted[a] = int(out[a][:, 12].sum())
+        _, score = h.predict(*calibration_inputs(out[a][:, :-2]), domain)
+        np.testing.assert_allclose(score, out[a][:, -2], atol=1e-6)
+        np.testing.assert_array_equal(score >= t, out[a][:, -1].astype(bool))
+        accepted[a] = int(out[a][:, -1].sum())
     print(
         json.dumps(
             dict(
@@ -326,7 +365,7 @@ def run(folder, frozen=False, experiment=None):
         w = old["weight"]
         mem = memory(seed, ds)
         readers = heads(seed, ds)
-        students = experiment.students(seed)
+        students = experiment.students(seed, ds)
         if frozen:
             info = json.loads(
                 (experiment.directory / f"policy-{seed}.json").read_text(encoding="utf8")
@@ -351,7 +390,7 @@ def run(folder, frozen=False, experiment=None):
         for t, d in ds.items():
             sample = next(b for row, _, b in items["test"] if row["workflow"] == t)
             for a in experiment.base:
-                fn = model_fn(a, d, suffix[t], w, v, m, readers[t], mem, students)
+                fn = model_fn(a, d, suffix[t], w, v, m, readers[t], mem, students, t)
                 calls[t, a] = fn, Replay(fn, prepared(a, sample))
         service = Serve(ds, calls, policy, gates, experiment)
         if frozen:
@@ -372,13 +411,13 @@ def run(folder, frozen=False, experiment=None):
                     np.testing.assert_array_equal(
                         out, np.stack([outs[a][i] for i, a in enumerate(routes[name])])
                     )
-                results[name].append((out[:, 5], out[:, 6:], domain, out[:, :5] == y))
+                results[name].append((*calibration_inputs(out), domain, out[:, :5] == y))
         params = {}
         for name in experiment.arms:
             hits, params[name] = evaluate(seed, name, results[name], times[name], routes[name])
             records[name].append(hits)
         # Always measure corrections and regressions on held-out dossiers separately.
-        for variant in ("decision", "joint"):
+        for variant in experiment.anchors:
             teacher = records["plain"][-1].astype(bool)
             baseline = records[variant][-1].astype(bool)
             missed = teacher & ~baseline
