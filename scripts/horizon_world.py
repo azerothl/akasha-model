@@ -1,5 +1,6 @@
 """Compare action-conditioned forecasts on identical engine trajectories."""
 
+import argparse
 import json
 
 import torch
@@ -7,6 +8,7 @@ from compose_trajectory import Dynamics, histories
 from torch.nn import functional as F
 
 from akasha_model.horizon import Direct
+from akasha_model.refine import HybridWorld
 
 
 def windows(start, count):
@@ -37,14 +39,24 @@ def rollout(model, h, actions, pieces):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--hybrid", action="store_true")
+    args = parser.parse_args()
     train = windows(0, 128)
     test = windows(5000, 32)
     for seed in (17, 29, 41):
         torch.manual_seed(seed)
         batches = torch.randint(len(train[0]), (800, 128), device="cuda")
-        for arm in ("previous", "continuous", "vq"):
+        for arm in (
+            ("continuous", "hybrid", "residual")
+            if args.hybrid
+            else ("previous", "continuous", "vq")
+        ):
             torch.manual_seed(seed)
-            m = (Dynamics() if arm == "previous" else Direct(arm == "vq")).cuda()
+            if arm in ("hybrid", "residual"):
+                m = HybridWorld(arm == "residual").cuda()
+            else:
+                m = (Dynamics() if arm == "previous" else Direct(arm == "vq")).cuda()
             opt = torch.optim.AdamW(m.parameters(), lr=0.005, fused=True)
             for idx in batches:
                 h, a, y, p, c = [x[idx] for x in train]
@@ -76,7 +88,11 @@ def main():
                                 seed=seed,
                                 arm=arm,
                                 shift=shift,
-                                codes=len(codes.unique()) if codes is not None else None,
+                                codes=[len(t.unique()) for t in codes]
+                                if arm == "residual"
+                                else len(codes.unique())
+                                if codes is not None
+                                else None,
                                 train=len(train[0]),
                                 test=len(h),
                                 mae=(pred - y).abs().mean((0, 2)).tolist(),

@@ -40,8 +40,11 @@ class Direct(nn.Module):
             code, cost, index = F.normalize(code, dim=-1), h.new_zeros(()), None
         else:
             code, cost, index = self.vocab(code)
+        pred = self.forecast(h, code)
+        return pred, self.policy(torch.cat((pred / 10, F.one_hot(pieces, 7)), 2)), cost, index
+
+    def forecast(self, h, code):
         base = (h / 10)[:, None].expand(-1, 8, -1)
         value, gate = (self.encode(torch.cat((code, base), 2)) + self.position).chunk(2, -1)
         state = (gate.sigmoid() * value.tanh()).cumsum(1)
-        pred = h[:, None] + self.read(torch.cat((state, base), 2)[:, [0, 1, 3, 7]])
-        return pred, self.policy(torch.cat((pred / 10, F.one_hot(pieces, 7)), 2)), cost, index
+        return h[:, None] + self.read(torch.cat((state, base), 2)[:, [0, 1, 3, 7]])

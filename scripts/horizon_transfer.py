@@ -29,10 +29,13 @@ def quick(sim, tuples):
     return (tuples[idx] * (val * 17).softmax(-1)[..., None]).sum(1)
 
 
-def learn(seed, meta, st, head, balanced):
+def learn(seed, meta, st, head, balanced, factory=PrimitiveMemory):
     torch.manual_seed(seed)
-    net = PrimitiveMemory().cuda()
-    opt = torch.optim.AdamW(net.parameters(), lr=0.025 if balanced else 0.07)
+    net = factory().cuda()
+    opt = torch.optim.AdamW(
+        net.parameters(),
+        lr=0.003 if factory is not PrimitiveMemory else 0.025 if balanced else 0.07,
+    )
     options = head[2].options
     data = []
     for i in range(len(TRAIN)):
@@ -51,7 +54,8 @@ def learn(seed, meta, st, head, balanced):
             data.append((sim, labels, missing, y[::2], target, excluded))
     for _ in range(120):
         loss = sum(
-            retrieval_loss(net(s, support, options, p, mask), y, t)
+            (0.10 if mask is not None and factory is not PrimitiveMemory else 1.0)
+            * retrieval_loss(net(s, support, options, p, mask), y, t)
             for s, support, p, y, t, mask in data
         )
         opt.zero_grad()
@@ -59,6 +63,8 @@ def learn(seed, meta, st, head, balanced):
         opt.step()
     q, (keys, labels), y, _, idf = source(seed, head, meta, st, -1)
     net.eval()
+    if factory is not PrimitiveMemory:
+        return head, idf, net
     with torch.no_grad():
         sim = similarities(q[1], keys)
         lex = quick(sim[:, :, 0], support_tuple(labels, options))
@@ -115,21 +121,21 @@ def benchmark(seed, queries, config, support, expected):
         for b in queries[::15]:
             torch.testing.assert_close(fn(b).cpu(), g(b), atol=1e-5, rtol=1e-5)
         calls.append(g)
-    times = [[], []]
+    times = [[], []] if not hasattr(net, "rounds") else [[], [], []]
     recorded = []
     for i in range(-32, len(queries)):
         b = queries[i]
-        for j in (i % 2, 1 - i % 2):
+        for j in ((i + k) % len(times) for k in range(len(times))):
             t = perf_counter()
             out = calls[j](b)
-            if j and out[0, 1].item() < threshold:
+            if j == 1 and out[0, 1].item() < threshold:
                 out = calls[2](b)
             if j:
                 accepted = out[0, 1].item() >= cut
             ms = (perf_counter() - t) * 1000
             if i >= 0:
                 times[j].append(ms)
-                if j:
+                if j == 1:
                     recorded.append((int(out[0, 0]), accepted))
     assert recorded == expected
     print(
@@ -139,7 +145,7 @@ def benchmark(seed, queries, config, support, expected):
 
 
 @torch.inference_mode()
-def audit(seed, meta, st, config, queries):
+def audit(seed, meta, st, config, queries, diagnostic=None):
     head, idf, net, threshold, cut = config
     options = head[2].options
     w = load(OUT / "memory.pt")["baseline"][[0, -1]]
@@ -165,6 +171,16 @@ def audit(seed, meta, st, config, queries):
                 lex = quick(sim[:, :, 0], tuples[keep])
                 control = retrieve(v.clamp_min(1e-12).log(), sim[:, :, :1], tuples[keep], w)
                 mix, margins, votes = net(sim, F.one_hot(sy[keep], 4).float(), options, lex)
+                details = {}
+                if diagnostic is not None:
+                    with_mask = novel if restricted else torch.ones_like(novel)
+                    for rounds in (0, 1):
+                        net.rounds = rounds
+                        _, marg, _ = net(sim, F.one_hot(sy[keep], 4).float(), options, lex)
+                        details[f"round{rounds}"] = int(
+                            ((marg.argmax(2) == y).all(1) & with_mask).sum()
+                        )
+                    net.rounds = 3
                 fast = lex.amax(1) >= threshold
                 chosen = torch.where(fast[:, None], lex, mix)
                 accept = chosen.amax(1) >= cut
@@ -178,11 +194,17 @@ def audit(seed, meta, st, config, queries):
                 ok = (options[predictions] == y[:, None]).all(-1)
                 found = votes.argmax(-1) == y[:, :, None]
                 mask = novel if restricted else torch.ones_like(novel)
+                if diagnostic is not None:
+                    tentative = (chosen.amax(1) >= diagnostic) & mask
+                    details.update(
+                        tentative=int(tentative.sum()), errors=int((tentative & ~ok[:, -1]).sum())
+                    )
                 print(
                     json.dumps(
                         dict(
                             seed=seed,
                             suite=suite,
+                            **details,
                             draw=draw,
                             restricted=restricted,
                             n=int(mask.sum()),
