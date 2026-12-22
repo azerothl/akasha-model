@@ -8,7 +8,7 @@ from episode_audit import logistic, restore, subset, tuple_index
 from episode_data import OUT, SEEDS, load, source_model
 from episode_latency import pack
 from horizon_transfer import learn, represent
-from plan_memory import assess, audit, calibrate, detector, examples, tune
+from plan_memory import assess, audit, calibrate, detector, examples, memory_signals, tune
 from refine_domains import extra
 from torch.nn import functional as F
 
@@ -85,9 +85,27 @@ def combination(config, data, base):
     return logistic(torch.cat(x), torch.arange(2 * len(x[0]), device=y.device) >= len(x[0]))
 
 
+def adaptive_risk(config, data, params):
+    sim, masked, tuples, y = data
+    opts = config[0][2].options
+    x = []
+    wrong = []
+    # Distinct from detector fitting (even) and threshold selection (3 mod 4).
+    with torch.no_grad():
+        for s in (sim[1::4], masked[1::4]):
+            a, _, _, p, gap, _, _ = assess(config, s, tuples, params["base"])
+            proposal = opts[p.argmax(1)]
+            x.append(
+                memory_signals(s, opts[tuples.argmax(1)], proposal, a, p, gap, params, rich=True)
+            )
+            wrong.append((proposal != y[1::4]).any(1))
+    return logistic(torch.cat(x), torch.cat(wrong))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--combination", action="store_true")
+    parser.add_argument("--adaptive", action="store_true")
     args = parser.parse_args()
     meta, queries = pack()
     for b in queries:
@@ -101,8 +119,10 @@ def main():
         base = detector(config, data)
         models = fit(config, data, base, supplement(meta, st, config, seed))
         params = dict(base=base, fields=models)
-        if args.combination:
+        if args.combination or args.adaptive:
             params["combo"] = combination(config, data, base)
+        if args.adaptive:
+            params["adaptive"] = adaptive_risk(config, data, params)
         limit, conf = tune(config, data, params)
         held = examples(groups[4:], meta, st, config, m, seed)
         cut, stats = calibrate(config, held, params, limit, conf)

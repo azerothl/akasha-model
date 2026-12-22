@@ -48,7 +48,7 @@ def evaluate(rows, fn):
 
 
 @torch.inference_mode()
-def run(folder, semantic=False, compact=False):
+def run(folder, semantic=False, compact=False, structured=False):
     parts = partitions(folder)
     ds, packed = prepare(folder)
     y = torch.tensor([[q["label"] for q in r["questions"]] for r in parts["test"]])
@@ -78,7 +78,11 @@ def run(folder, semantic=False, compact=False):
                 )
             )
             extra["split"] = model.eval()
-        arms = (*ARMS, *extra)
+        if structured:
+            from tuple_fit import features, restore
+
+            energies = restore(seed, ds)
+        arms = (*ARMS, *extra, *(("energy", "calibrated") if structured else ()))
         risks = {k: [] for k in arms}
         calls = {}
         selected = {}
@@ -88,6 +92,27 @@ def run(folder, semantic=False, compact=False):
             fns = {name: build(name, v, m, d, old["weight"], net) for name in ARMS}
             for tag, adapter in extra.items():
                 fns[tag] = build(task, v, m, d, old["weight"], adapter)
+            if structured:
+
+                def scoring(
+                    b,
+                    d=d,
+                    net=energies[task],
+                    split=extra["split"],
+                    m=m,
+                    w=old["weight"],
+                    calibrate=False,
+                ):
+                    p, z, c = evidence(m, b)
+                    h, prior = features(split, d, w, p, z, c)
+                    scores = net(p, z, h, prior)
+                    mass, idx = scores.softmax(1).max(1)
+                    if calibrate:
+                        mass = net.confidence(net.diagnostics(p, scores, prior))
+                    return torch.cat((d.options[idx].float(), mass[:, None]), 1)
+
+                fns["energy"] = scoring
+                fns["calibrated"] = lambda b, fn=scoring: fn(b, calibrate=True)
             rows = [r for r in parts["cal"] if r["workflow"] == task]
 
             def quality(fn, rows=rows):
@@ -132,7 +157,11 @@ def run(folder, semantic=False, compact=False):
                     outs[name].append((out, accepted))
         for name in names:
             out, kept = zip(*outs[name], strict=True)
-            correct = torch.cat(out)[:, :5] == y
+            predictions = torch.cat(out)
+            correct = predictions[:, :5] == y
+            confidence = predictions[:, 5]
+            exact = correct.all(1)
+            top = confidence >= 0.5
             print(
                 json.dumps(
                     dict(
@@ -144,7 +173,9 @@ def run(folder, semantic=False, compact=False):
                         )
                         if semantic and name in risks
                         else None,
-                        hits=int(correct.all(1).sum()),
+                        hits=int(exact.sum()),
+                        brier=float((confidence - exact.float()).square().mean()),
+                        diagnostic_half=[int(top.sum()), int((top & ~exact).sum())],
                         fields=int(correct.sum()),
                         ms=np.percentile(times[name], [50, 95]).tolist(),
                         routing=[selected, bounds, cut, sum(kept)]
@@ -161,5 +192,11 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path)
     parser.add_argument("--semantic", action="store_true")
     parser.add_argument("--compact", action="store_true")
+    parser.add_argument("--structured", action="store_true")
     args = parser.parse_args()
-    run(args.folder, args.semantic or args.compact, args.compact)
+    run(
+        args.folder,
+        args.semantic or args.compact or args.structured,
+        args.compact or args.structured,
+        args.structured,
+    )

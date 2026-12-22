@@ -62,10 +62,16 @@ def embed(phrases=None):
     tok = AutoTokenizer.from_pretrained(directory, local_files_only=True)
     model = AutoModel.from_pretrained(directory, local_files_only=True).cuda().eval()
     phrases = phrases or [s for view in VIEWS for s in view]
-    inputs = tok(["query: " + s for s in phrases], padding=True, return_tensors="pt").to("cuda")
-    hidden = model(**inputs).last_hidden_state
-    mask = inputs.attention_mask[..., None]
-    pooled = F.normalize((hidden * mask).sum(1) / mask.sum(1), dim=1)
+    chunks = []
+    for i in range(0, len(phrases), 256):
+        inputs = tok(
+            ["query: " + s for s in phrases[i : i + 256]], padding=True, return_tensors="pt"
+        ).to("cuda")
+        hidden = model(**inputs).last_hidden_state
+        mask = inputs.attention_mask[..., None]
+        pooled = F.normalize((hidden * mask).sum(1) / mask.sum(1), dim=1)
+        chunks.append(pooled)
+    pooled = torch.cat(chunks)
     return dict(zip(phrases, pooled, strict=True))
 
 

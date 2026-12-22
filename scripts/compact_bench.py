@@ -1,5 +1,6 @@
 """Evaluate the adaptive plan against fixed lookahead, E5 and first action V0."""
 
+import argparse
 import json
 from pathlib import Path
 from time import perf_counter
@@ -20,9 +21,19 @@ from akasha_model.compact_world import SplitWorld
 from akasha_model.hybrid_bench import predict
 from akasha_model.latent_joint import filtered_evidence
 from akasha_model.semantic_world import SharedWorld, permitted
+from akasha_model.utility_world import UtilityWorld
 
 DEST = Path("runs/compact")
 BUDGETS = (0, 2, 4, 16)
+
+
+def dispatch(net, h, rank, k, plans):
+    out = rank.argmax(1)
+    for size in BUDGETS[1:]:
+        use = k == size
+        if use.any():
+            out[use] = net.simulate(h[use], rank[use], plans, size)
+    return out
 
 
 @torch.inference_mode()
@@ -36,11 +47,7 @@ def measure(seed, v, m, old, net, rows, host, truth, teacher):
         h = net.state(ids, context)
         rank, k = net.route(h, host, plans)
         proposal = rank.argmax(1)
-        adaptive = proposal.clone()
-        for size in BUDGETS[1:]:
-            use = k == size
-            if use.any():
-                adaptive[use] = net.simulate(h[use], rank[use], plans, size)
+        adaptive = dispatch(net, h, rank, k, plans)
         full = net.simulate(h, rank, plans, 16)
 
         def contrast(vec, c, flags):
@@ -57,6 +64,17 @@ def measure(seed, v, m, old, net, rows, host, truth, teacher):
             metrics[name] = simulate(truth, out // 4, out) if j else simulate(truth, out, None)
             if j:
                 assert metrics[name]["harm2"] == 0
+        if isinstance(net, UtilityWorld):
+            _, old_k = SplitWorld.route(net, h, host, plans)
+            old_plan = dispatch(net, h, rank, old_k, plans)
+            metrics["heuristic"] = simulate(truth, old_plan // 4, old_plan)
+            reward = returns(truth)
+            delta = reward.gather(1, adaptive[:, None]) - reward.gather(1, proposal[:, None])
+            metrics["changes"] = dict(
+                better=int((delta > 0).sum()),
+                worse=int((delta < 0).sum()),
+                gain=float(delta.mean()),
+            )
         print(
             json.dumps(
                 dict(
@@ -150,6 +168,10 @@ def timing(view, seed, v, m, net, plans, group, ids, vec, host, contrast, output
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--utility", action="store_true")
+    parser.add_argument("--preserve", action="store_true")
+    args = parser.parse_args()
     records = []
     rows, _, test, z = datasets(records)
     host = torch.tensor(records, device="cuda")
@@ -171,8 +193,13 @@ def main():
         v.set_temperature(torch.ones(3))
         torch.manual_seed(seed)
         train(v.train(), vb.copy(), seed, 240, Weights(coherence=0))
-        net = SplitWorld(tasks).cuda().eval()
-        net.load_state_dict(load(DEST / f"split-{seed}.pt"))
+        if args.utility or args.preserve:
+            tag = "preserve" if args.preserve else "utility"
+            net = UtilityWorld(tasks).cuda().eval()
+            net.load_state_dict(load(Path("runs/utility") / f"{tag}-{seed}.pt"))
+        else:
+            net = SplitWorld(tasks).cuda().eval()
+            net.load_state_dict(load(DEST / f"split-{seed}.pt"))
         old = SharedWorld(tasks).cuda().eval()
         old.load_state_dict(load(OUT / f"contrast-{seed}.pt"))
         measure(seed, v.eval(), m, old, net, groups, host, z, teacher)

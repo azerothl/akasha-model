@@ -60,6 +60,21 @@ def detector(config, data):
     return logistic(torch.cat(x), torch.arange(len(y), device=y.device) >= len(y) // 2)
 
 
+def memory_signals(sim, labels, proposal, a, p, gap, params, rich=False):
+    x = field_evidence(sim, labels, proposal, a)
+    signals = [gap, field_risk(x, params["fields"]).amax(1)]
+    if "combo" in params:
+        mu, std, w = params["combo"]
+        features = combination_features(sim, labels, a, proposal)
+        signals.append((((features - mu) / std) @ w[:-1] + w[-1]).sigmoid())
+    if rich or "adaptive" in params:
+        top = p.topk(2).values
+        signals.extend(
+            (1 - top[:, 0], top[:, 0] - top[:, 1], (a.argmax(2) != proposal).float().mean(1))
+        )
+    return torch.stack(signals, 1)
+
+
 def assess(config, sim, tuples, params):
     head, _, net = config
     lex = quick(sim[:, :, 0], tuples)
@@ -67,12 +82,14 @@ def assess(config, sim, tuples, params):
         return decide(net, sim, tuples, head[2].options, lex, params)
     options = head[2].options
     a, b, c, p, gap, tried, changed = decide(net, sim, tuples, options, lex, params["base"])
-    x = field_evidence(sim, options[tuples.argmax(1)], options[p.argmax(1)], a)
-    gap = torch.maximum(gap, field_risk(x, params["fields"]).amax(1))
-    if "combo" in params:
-        mu, std, w = params["combo"]
-        features = combination_features(sim, options[tuples.argmax(1)], a, options[p.argmax(1)])
-        gap = torch.maximum(gap, (((features - mu) / std) @ w[:-1] + w[-1]).sigmoid())
+    signals = memory_signals(
+        sim, options[tuples.argmax(1)], options[p.argmax(1)], a, p, gap, params
+    )
+    if "adaptive" in params:
+        mu, std, w = params["adaptive"]
+        gap = (((signals - mu) / std) @ w[:-1] + w[-1]).sigmoid()
+    else:
+        gap = signals.amax(1)
     return a, b, c, p, gap, tried, changed
 
 
@@ -80,9 +97,14 @@ def assess(config, sim, tuples, params):
 def tune(config, data, params):
     sim, masked, tuples, y = data
     options = config[0][2].options
-    _, _, _, p, risk, _, _ = assess(config, sim[1::2], tuples, params)
-    _, _, _, blind, gap, _, _ = assess(config, masked[1::2], tuples, params)
-    ok = (options[p.argmax(1)] == y[1::2]).all(1)
+    use = (
+        slice(3, None, 4)
+        if isinstance(params, dict) and "adaptive" in params
+        else slice(1, None, 2)
+    )
+    _, _, _, p, risk, _, _ = assess(config, sim[use], tuples, params)
+    _, _, _, blind, gap, _, _ = assess(config, masked[use], tuples, params)
+    ok = (options[p.argmax(1)] == y[use]).all(1)
     choices = []
     for threshold in (0.05, 0.1, 0.2, 0.3, 0.4, 0.5):
         for conf in (0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 0.995):
