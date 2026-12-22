@@ -1,0 +1,398 @@
+"""Paired GPU evaluation, calibration-only latency selection and cross-fitted field risk."""
+
+import json
+import sys
+from pathlib import Path
+from time import perf_counter
+
+import numpy as np
+import torch
+from adaptive_official import SEEDS, components, partitions
+from cascade_fit import restore_student
+from cascade_official import describe
+from delta_fit import contexts, heads, student
+from delta_latency import LocalEncoder
+from delta_official import residual, route
+from episode_audit import tuple_index
+from history_fit import DEST, memory, segments
+from history_official import batches
+from latent_fit import load
+from latent_latency import Replay, prepare
+from stream_data import ROOT
+from stream_fit import KINDS, restore_net
+from suffix_fit import restore
+from torch.nn import functional as F
+
+from akasha_model.cascade_gate import Gate
+from akasha_model.delta_memory import temporal
+from akasha_model.history_fusion import pack_trigrams
+from akasha_model.hybrid_bench import predict
+from akasha_model.latent_joint import evidence
+from akasha_model.risk_bound import certificate
+from akasha_model.stream_risk import Hierarchy, TailGate, latency_cutoff
+
+E5 = ("plain", "fusion")
+BASE = ("v0", *E5, "decision", "context", *KINDS)
+LIMITED = {"fast": "decision", "limited": "context", "combined": "joint"}
+ARMS = (*BASE, "adaptive", "reference", "open", *LIMITED)
+LIVE = ("v0", "adaptive", "decision", "context", "joint", "reference", "open", *LIMITED)
+GRID = (0.0, 0.1, 0.25, 0.5)
+
+
+def model_fn(a, d, suffix, w, v, m, reader, mem, students):
+    def forward(b):
+        if a == "v0":
+            p = predict(v, b).softmax(-1)
+            scores = d.scores(F.pad(p, (0, 5 - p.shape[-1])).reshape(-1, 5, 5))
+        else:
+            p, z, c = evidence(m, b)
+            prior = suffix(p, z, c, d.scores(p) + w * d.bias)
+            scores = residual(a, reader, mem, students, b.get("vec"), b.get("grams"), prior)
+        prob = scores.softmax(1)
+        mass, idx = prob.max(1)
+        y = d.options[idx]
+        marg = (prob[:, :, None] * (d.options[None] == y[:, None])).sum(1)
+        return torch.cat((y.float(), mass[:, None], marg), 1)
+
+    return forward
+
+
+def fit(rows, states, ds, readers, mem, students):
+    policy = {}
+    x = [describe(r, segments(r), ds) for r in rows]
+    gains = {k: np.zeros(len(rows)) for k in LIMITED.values()}
+    for t, (ix, v, ids, prior) in states.items():
+        labels = torch.tensor(
+            [[q["label"] for q in rows[i]["questions"]] for i in ix], device="cuda"
+        )
+        y = tuple_index(labels, ds[t].options)
+        logp = {}
+        for a in (*E5, *gains):
+            s = residual(a, readers[t], mem, students, v, ids, prior)
+            logp[a] = s.log_softmax(1).gather(1, y[:, None]).flatten()
+        valid = torch.tensor([temporal(rows[i]["context"]) for i in ix], device="cuda")
+        diff = logp["fusion"] - logp["plain"]
+        use = bool(valid.sum() >= 5 and diff[valid].sum() > 0.01 * (valid.sum() + 5))
+        policy["adaptive", t] = use
+        teacher = logp["plain"] + diff * (valid & use)
+        for k in gains:
+            gains[k][ix] = (teacher - logp[k]).cpu().numpy()
+    return policy, {k: Gate.fit(x, g) for k, g in gains.items()}
+
+
+def choose(name, row, desc, policy, gates, tails):
+    if name in BASE:
+        return name
+    if name in LIMITED:
+        arm = LIMITED[name]
+        g = gates[arm]
+        if not tails[name].choose(float(g.weight @ desc + g.intercept)):
+            return arm
+    if name in ("reference", "open"):
+        arm = "context" if name == "reference" else "joint"
+        if not gates[arm].use_e5(desc):
+            return arm
+    return route("adaptive", row, policy)
+
+
+def pack(rows, tensors, ds):
+    result = []
+    for row, (t, b) in zip(rows, tensors, strict=True):
+        assert t == row["workflow"]
+        vec, ids = b.pop("vec"), b.pop("grams")
+        data = dict(base=b, teacher=dict(b, vec=vec), native=dict(b, grams=ids))
+        result.append((row, describe(row, segments(row), ds), data))
+    return result
+
+
+def prepared(a, b):
+    return b["base" if a == "v0" else "teacher" if a in E5 else "native"]
+
+
+class Serve:
+    def __init__(self, ds, calls, policy, gates):
+        self.ds, self.calls, self.policy, self.gates = ds, calls, policy, gates
+        self.encoder = LocalEncoder()
+        self.page = torch.empty((1, 3, 384), device="cpu", dtype=torch.long, pin_memory=True)
+        self.view = self.page[0].numpy()
+        self.ids = torch.empty_like(self.page, device="cuda")
+        self.cuts = {}
+
+    def run(self, items, arms, live=False, check=False, fitted=None):
+        domains = {t: np.eye(len(self.ds))[i : i + 1] for i, t in enumerate(self.ds)}
+        times = {a: [] for a in arms}
+        outputs = {a: [] for a in arms}
+        routes = {a: [] for a in arms}
+        for i in range(-32, len(items)):
+            if i in (-32, 0):
+                tails = {a: TailGate(t) for a, t in self.cuts.items()}
+            row, x, data = items[i]
+            task = row["workflow"]
+            offset = i % len(arms)
+            for name in arms[offset:] + arms[:offset]:
+                start = perf_counter()
+                desc = x
+                if live and name != "v0":
+                    texts = segments(row)
+                    if name in LIMITED or name in ("open", "reference"):
+                        desc = describe(row, texts, self.ds)
+                a = choose(name, row, desc, self.policy, self.gates, tails)
+                b = prepared(a, data)
+                if live and a != "v0":
+                    if a in E5:
+                        b = dict(b, vec=self.encoder(texts, 160)[None])
+                    else:
+                        pack_trigrams(texts, self.view)
+                        b = dict(b, grams=self.ids.copy_(self.page, non_blocking=True))
+                fn, graph = self.calls[task, a]
+                out = graph(b)
+                if fitted is not None:
+                    calibrator, threshold = fitted[name]
+                    raw = out.numpy()
+                    _, confidence = calibrator.predict(raw[:, 5], raw[:, 6:], domains[task])
+                    out = torch.from_numpy(
+                        np.column_stack((raw, confidence, confidence >= threshold))
+                    )
+                dt = 1000 * (perf_counter() - start)
+                if i >= 0:
+                    if check and name in BASE:
+                        torch.testing.assert_close(fn(b).cpu(), out, atol=1e-5, rtol=1e-5)
+                    times[name].append(dt)
+                    outputs[name].append(out)
+                    routes[name].append(a)
+        return {k: torch.cat(v).numpy() for k, v in outputs.items()}, times, routes
+
+    def calibrate(self, items):
+        _, times, _ = self.run(items, ("v0", "adaptive", *LIMITED.values()), live=True)
+        budget = 2 * np.percentile(times["v0"], 95)
+        for name, arm in LIMITED.items():
+            gate = self.gates[arm]
+            gain = [float(gate.weight @ x + gate.intercept) for _, x, _ in items]
+            self.cuts[name] = latency_cutoff(gain, times[arm], times["adaptive"], budget)
+        return {
+            "budget": float(budget),
+            "cuts": self.cuts,
+            "p95": {k: float(np.percentile(v, 95)) for k, v in times.items()},
+        }
+
+
+def evaluate(seed, name, sets, times, routes):
+    cal, risk, test = sets
+    mass, margin, domain, correct = cal
+    hierarchy = Hierarchy.fit(mass, margin, domain, correct)
+    rp, rc = hierarchy.predict(*risk[:3])
+    p, c = hierarchy.predict(*test[:3])
+    bad = ~risk[3]
+    fields = [
+        certificate(rp[:, j], bad[:, j], (0.8, 0.9, 0.95, 0.99), alpha=0.01)[0] for j in range(5)
+    ]
+    threshold, bounds = certificate(rc, bad.any(1), GRID)
+    raw = certificate(risk[0], bad.any(1), GRID)[0]
+    hits = test[3].all(1)
+    print(
+        json.dumps(
+            dict(
+                seed=seed,
+                arm=name,
+                hits=int(hits.sum()),
+                fields=int(test[3].sum()),
+                e5=sum(k in E5 for k in routes),
+                brier=float(np.mean((test[0] - hits) ** 2)),
+                calibrated=float(np.mean((c - hits) ** 2)),
+                field_raw=float(np.mean((test[1] - test[3]) ** 2)),
+                field_cal=float(np.mean((p - test[3]) ** 2)),
+                threshold=threshold,
+                raw_threshold=raw,
+                field_thresholds=fields,
+                bounds=bounds,
+                ms=np.percentile(times, [50, 95]).tolist(),
+            )
+        ),
+        flush=True,
+    )
+    return hits.astype(float), dict(
+        field=hierarchy.field.tolist(),
+        joint=hierarchy.joint.tolist(),
+        threshold=threshold,
+        fields=fields,
+    )
+
+
+def stress(seed, parts, ds, suffix, w, mem, readers, students, service):
+    for split in ("noise", "shift"):
+        rows = parts[split]
+        predictions = {a: np.zeros((len(rows), 5), dtype=int) for a in BASE[1:]}
+        for t, (ix, v, ids, prior) in contexts(seed, split, parts, ds, suffix, w).items():
+            for a in BASE[1:]:
+                s = residual(a, readers[t], mem, students, v, ids, prior)
+                predictions[a][ix] = ds[t].options[s.argmax(1)].cpu().numpy()
+        tails = {k: TailGate(t) for k, t in service.cuts.items()}
+        y = np.array([[q["label"] for q in r["questions"]] for r in rows])
+        desc = [describe(r, segments(r), ds) for r in rows]
+        hits = {}
+        for arm in ARMS[1:]:
+            p = np.stack(
+                [
+                    predictions[choose(arm, r, x, service.policy, service.gates, tails)][i]
+                    for i, (r, x) in enumerate(zip(rows, desc, strict=True))
+                ]
+            )
+            hits[arm] = int((p == y).all(1).sum())
+        print(json.dumps(dict(seed=seed, split=split, hits=hits, n=len(rows))), flush=True)
+
+
+def replay(service, items, info, seed):
+    params = info["calibration"]
+    arms = ARMS
+    fitted = {
+        a: (Hierarchy(np.array(p["field"]), np.array(p["joint"])), p["threshold"])
+        for a, p in params.items()
+    }
+    prev, _, dispatch = service.run(items, arms)
+    out, cost, routes = service.run(items, arms, live=True, fitted=fitted)
+    domain = np.array([[int(t == row["workflow"]) for t in service.ds] for row, _, _ in items])
+    accepted = {}
+    for a in arms:
+        assert routes[a] == dispatch[a]
+        np.testing.assert_array_equal(prev[a][:, :5], out[a][:, :5])
+        h, t = fitted[a]
+        _, score = h.predict(out[a][:, 5], out[a][:, 6:11], domain)
+        np.testing.assert_allclose(score, out[a][:, 11], atol=1e-6)
+        np.testing.assert_array_equal(score >= t, out[a][:, 12].astype(bool))
+        accepted[a] = int(out[a][:, 12].sum())
+    print(
+        json.dumps(
+            dict(
+                seed=seed,
+                full={a: np.percentile(v, [50, 95]).tolist() for a, v in cost.items()},
+                accepted=accepted,
+            )
+        ),
+        flush=True,
+    )
+
+
+@torch.no_grad()
+def run(folder, frozen=False):
+    parts = partitions(folder)
+    ds, packed = prepare(folder)
+    items = {
+        s: pack(parts[s], batches(parts[s], load(DEST / f"{s}.pt")), ds) for s in ("cal", "risk")
+    }
+    vec, ids = load(DEST / "test.pt")
+    items["test"] = pack(
+        parts["test"],
+        [(t, dict(b, vec=vec[i : i + 1], grams=ids[i : i + 1])) for i, (t, b) in enumerate(packed)],
+        ds,
+    )
+    records = {k: [] for k in ARMS}
+    for seed in SEEDS:
+        v, m, _, old, _ = components(seed)
+        suffix = restore(seed, ds)
+        w = old["weight"]
+        mem = memory(seed, ds)
+        readers = heads(seed, ds)
+        students = {
+            "old": None,
+            "decision": student(seed, "decision"),
+            "context": restore_student(seed, "context"),
+            **{k: restore_net(seed, k) for k in KINDS},
+        }
+        if frozen:
+            info = json.loads((ROOT / f"policy-{seed}.json").read_text(encoding="utf8"))
+            assert info["tasks"] == list(ds)
+            policy = {("adaptive", t): use for t, use in info["policy"].items()}
+            gates = {
+                k: Gate(np.array(weight), offset, cutoff)
+                for k, (weight, offset, cutoff) in info["gates"].items()
+            }
+        else:
+            policy, gates = fit(
+                parts["cal"],
+                contexts(seed, "cal", parts, ds, suffix, w),
+                ds,
+                readers,
+                mem,
+                students,
+            )
+        calls = {}
+        for t, d in ds.items():
+            sample = next(b for row, _, b in items["test"] if row["workflow"] == t)
+            for a in BASE:
+                fn = model_fn(a, d, suffix[t], w, v, m, readers[t], mem, students)
+                calls[t, a] = fn, Replay(fn, prepared(a, sample))
+        service = Serve(ds, calls, policy, gates)
+        if frozen:
+            service.cuts = info["latency"]["cuts"]
+            stress(seed, parts, ds, suffix, w, mem, readers, students, service)
+            replay(service, items["test"], info, seed)
+            del service, calls
+            continue
+        latency = service.calibrate(items["cal"])
+        print(json.dumps(dict(seed=seed, latency=latency)), flush=True)
+        results = {a: [] for a in ARMS}
+        for split in ("cal", "risk", "test"):
+            outs, times, routes = service.run(items[split], ARMS, check=split == "test")
+            y = np.array([[q["label"] for q in r["questions"]] for r in parts[split]])
+            domain = np.array([[int(t == r["workflow"]) for t in ds] for r in parts[split]])
+            for name, out in outs.items():
+                if name not in BASE:
+                    np.testing.assert_array_equal(
+                        out, np.stack([outs[a][i] for i, a in enumerate(routes[name])])
+                    )
+                results[name].append((out[:, 5], out[:, 6:], domain, out[:, :5] == y))
+        params = {}
+        for name in ARMS:
+            hits, params[name] = evaluate(seed, name, results[name], times[name], routes[name])
+            records[name].append(hits)
+        info = dict(
+            tasks=list(ds),
+            policy={t: policy["adaptive", t] for t in ds},
+            calibration=params,
+            latency=latency,
+            gates={k: [g.weight.tolist(), g.intercept, g.cutoff] for k, g in gates.items()},
+        )
+        (ROOT / f"policy-{seed}.json").write_text(json.dumps(info), encoding="utf8")
+        live, cost, dispatch = service.run(items["test"], LIVE, live=True)
+        for a, out in live.items():
+            assert dispatch[a] == routes[a]
+            np.testing.assert_array_equal(out[:, :5], outs[a][:, :5])
+        print(
+            json.dumps(
+                dict(
+                    seed=seed,
+                    live={a: np.percentile(v, [50, 95]).tolist() for a, v in cost.items()},
+                )
+            ),
+            flush=True,
+        )
+        del service, calls
+    if frozen:
+        return
+    for a, b in (
+        ("joint", "replay"),
+        ("process", "replay"),
+        ("multi", "replay"),
+        ("limited", "reference"),
+        ("open", "reference"),
+        ("combined", "decision"),
+        ("reference", "v0"),
+    ):
+        diff = (np.array(records[a]) - np.array(records[b])).mean(0)
+        rng = np.random.default_rng(128)
+        sampled = []
+        for t in ds:
+            delta = diff[[r["workflow"] == t for r in parts["test"]]]
+            sampled.append(rng.choice(delta, (10000, len(delta))).sum(1))
+        print(
+            json.dumps(
+                dict(
+                    pair=[a, b],
+                    ci=np.percentile(sum(sampled) * 100 / len(diff), [2.5, 97.5]).tolist(),
+                )
+            )
+        )
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]), frozen="--replay" in sys.argv[2:])

@@ -35,33 +35,35 @@ def transfer(groups, m, mem, student, seed):
         x = torch.tensor(
             [trigrams(t, 64) for row in texts for event in row for t in event], device="cuda"
         ).reshape(len(rows), 3, 3, 64)
-        events = student(x).masked_fill((x == 0).all(-1, keepdim=True), 0.0)
-        h, gap, known, s = mem.remember(ids, events, ctx)
-        rank, k, r = mem.select(h, flags, plans, gap, known)
-        action = dispatch(mem, h, rank, k, plans)
-        value = returns(y)
-        optimal = value.gather(1, action[:, None]).flatten() == value.amax(1)
-        keep = mem.guarded(mem.calibrate(r, s, flags), events) <= 0.05
-        # Distilled embeddings can be overconfident on unknown temporal links.
-        # Require a host-resolved snapshot before accepting a multi-event clause.
-        resolved = keep & ~(x[:, :, 1] != 0).any(dim=(1, 2))
-        if name.startswith("conflict") or name == "simultaneous":
-            optimal = torch.zeros_like(keep)
-        print(
-            json.dumps(
-                dict(
-                    seed=seed,
-                    view=name,
-                    n=len(rows),
-                    hits=int(optimal.sum()),
-                    kept=int(keep.sum()),
-                    errors=int((keep & ~optimal).sum()),
-                    resolved_kept=int(resolved.sum()),
-                    resolved_errors=int((resolved & ~optimal).sum()),
-                )
-            ),
-            flush=True,
-        )
+        variants = student if isinstance(student, dict) else {seed: student}
+        for tag, encoder in variants.items():
+            events = encoder(x).masked_fill((x == 0).all(-1, keepdim=True), 0.0)
+            h, gap, known, s = mem.remember(ids, events, ctx)
+            rank, k, r = mem.select(h, flags, plans, gap, known)
+            action = dispatch(mem, h, rank, k, plans)
+            value = returns(y)
+            optimal = value.gather(1, action[:, None]).flatten() == value.amax(1)
+            keep = mem.guarded(mem.calibrate(r, s, flags), events) <= 0.05
+            # Distilled embeddings can be overconfident on unknown temporal links.
+            # Require a host-resolved snapshot before accepting a multi-event clause.
+            resolved = keep & ~(x[:, :, 1] != 0).any(dim=(1, 2))
+            if name.startswith("conflict") or name == "simultaneous":
+                optimal = torch.zeros_like(keep)
+            print(
+                json.dumps(
+                    dict(
+                        seed=tag,
+                        view=name,
+                        n=len(rows),
+                        hits=int(optimal.sum()),
+                        kept=int(keep.sum()),
+                        errors=int((keep & ~optimal).sum()),
+                        resolved_kept=int(resolved.sum()),
+                        resolved_errors=int((resolved & ~optimal).sum()),
+                    )
+                ),
+                flush=True,
+            )
 
 
 def uncached(parts, packed, ds, seed, m, mem, student, weight):

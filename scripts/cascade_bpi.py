@@ -25,6 +25,10 @@ from akasha_model.risk_bound import certificate, upper
 
 def load_data(path):
     rows = [r for trace in traces(path) if (r := example(trace)) is not None]
+    return encode_rows(rows)
+
+
+def encode_rows(rows):
     pairs = sorted({r[-1] for r in rows if r[0] == 0})
     labels = {v: i for i, v in enumerate(pairs)}
     phrases = sorted({p for r in rows for p in r[1]})
@@ -69,7 +73,7 @@ def load_data(path):
 
 
 def score(seed, arm, prob, data, pairs, calls=None):
-    # Fit calibration only on December, and choose a threshold only on January.
+    # Fit confidence on split 1 and select the threshold on split 2.
     def raw(i):
         p = prob[i]
         top, idx = p.topk(2)
@@ -113,9 +117,15 @@ def score(seed, arm, prob, data, pairs, calls=None):
     return mu, std, w, t
 
 
-def fit(seed, arm, table, data, pairs):
+def fit(seed, arm, table, data, pairs, *, directory=ROOT, forecast=None):
     torch.manual_seed(seed)
     h = [torch.cat((table[ix].flatten(1), gaps), 1) for ix, gaps, _ in data]
+    if forecast is not None:
+        with torch.no_grad():
+            h = [
+                torch.cat((row, forecast(table[ix])), 1)
+                for row, (ix, _, _) in zip(h, data, strict=True)
+            ]
     net = nn.Sequential(
         nn.LayerNorm(h[0].size(1)),
         nn.Linear(h[0].size(1), 96),
@@ -135,7 +145,8 @@ def fit(seed, arm, table, data, pairs):
         prob = [net(x).softmax(1) for x in h]
     params = score(seed, arm, prob, data, pairs)
     torch.save(
-        dict(head=net.state_dict(), labels=pairs, calibration=params), ROOT / f"bpi-{arm}-{seed}.pt"
+        dict(head=net.state_dict(), labels=pairs, calibration=params),
+        directory / f"bpi-{arm}-{seed}.pt",
     )
 
     return prob

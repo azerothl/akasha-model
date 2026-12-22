@@ -35,7 +35,7 @@ def traces(path):
                 node.clear()
 
 
-def example(events):
+def example(events, cuts=CUTS):
     if len(events) < 6:
         return None
     if any(a[0] > b[0] for a, b in zip(events, events[1:], strict=False)):
@@ -44,7 +44,7 @@ def example(events):
     split = next(
         (
             i
-            for i, (lo, hi) in enumerate(zip(CUTS, CUTS[1:], strict=False))
+            for i, (lo, hi) in enumerate(zip(cuts, cuts[1:], strict=False))
             if lo <= now and now + HORIZON < hi
         ),
         None,
