@@ -39,6 +39,8 @@ def transfer(groups, m, mem, student, seed, *, resolvers=None):
         for tag, encoder in variants.items():
             events = encoder(x).masked_fill((x == 0).all(-1, keepdim=True), 0.0)
             resolver = resolvers.get(tag) if resolvers else None
+            if hasattr(resolver, "for_clauses"):
+                resolver = resolver.for_clauses(texts)
             h, gap, known, s = mem.remember(ids, events, ctx, resolver=resolver)
             rank, k, r = mem.select(h, flags, plans, gap, known)
             action = dispatch(mem, h, rank, k, plans)

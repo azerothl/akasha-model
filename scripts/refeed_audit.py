@@ -11,7 +11,7 @@ from foresight_audit import reliability
 from history_fit import DEST, memory
 from history_official import batches
 from latent_fit import load
-from refeed_official import ROOT, Refeed
+from refeed_official import Refeed
 from stream_official import model_fn, paired_intervals
 from suffix_fit import restore
 
@@ -27,16 +27,24 @@ def compare_v0(v, ds, rows, split, seed):
 
 
 @torch.no_grad()
-def main(folder):
+def main(
+    folder,
+    experiment=None,
+    arms=("greedy", "plain", "scale", "compact", "safe", "slim", "select", "guard", "protected"),
+    pairs=(("greedy", "v0"), ("greedy", "scale"), ("greedy", "plain")),
+):
+    experiment = experiment or Refeed()
     parts = partitions(folder)
     ds = decoders(parts["train"])
-    records = {k: [] for k in ("v0", "greedy", "plain", "scale")}
+    records = {k: [] for k in sorted({a for pair in pairs for a in pair})}
     for seed in SEEDS:
         v, _, _, old, _ = components(seed)
         readers = heads(seed, ds)
         mem = memory(seed, ds)
-        students = Refeed().students(seed, ds)
-        policy = json.loads((ROOT / f"policy-{seed}.json").read_text(encoding="utf8"))
+        students = experiment.students(seed, ds)
+        policy = json.loads(
+            (experiment.directory / f"policy-{seed}.json").read_text(encoding="utf8")
+        )
         assert policy["tasks"] == list(ds)
         suffix = restore(seed, ds)
         for k in ("train", "cal", "risk", "test"):
@@ -51,17 +59,7 @@ def main(folder):
                 students,
                 data,
                 policy,
-                arms=(
-                    "greedy",
-                    "plain",
-                    "scale",
-                    "compact",
-                    "safe",
-                    "slim",
-                    "select",
-                    "guard",
-                    "protected",
-                ),
+                arms=arms,
             )
             if k == "test":
                 hits["v0"] = compare_v0(v, ds, parts[k], k, seed)
@@ -69,9 +67,7 @@ def main(folder):
                     records[name].append(hits[name])
         for k in ("noise", "shift"):
             compare_v0(v, ds, parts[k], k, seed)
-    paired_intervals(
-        records, (("greedy", "v0"), ("greedy", "scale"), ("greedy", "plain")), ds, parts["test"]
-    )
+    paired_intervals(records, pairs, ds, parts["test"])
 
 
 if __name__ == "__main__":

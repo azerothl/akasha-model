@@ -86,6 +86,8 @@ def model_fn(a, d, suffix, w, v, m, reader, mem, students, task=None):
         if a == "v0":
             p = predict(v, b).softmax(-1)
             scores = d.scores(F.pad(p, (0, 5 - p.shape[-1])).reshape(-1, 5, 5))
+        elif not getattr(students.get("candidates", {}).get(a), "needs_prior", True):
+            scores, success = score(a, task, reader, mem, students, None, b["grams"], None)
         else:
             p, z, c = evidence(m, b)
             prior = suffix(p, z, c, d.scores(p) + w * d.bias)
@@ -328,7 +330,10 @@ def replay(service, items, info, seed):
         assert routes[a] == dispatch[a]
         np.testing.assert_array_equal(prev[a][:, :5], out[a][:, :5])
         h, t = fitted[a]
-        _, score = h.predict(*calibration_inputs(out[a][:, :-2]), domain)
+        # Appending float64 calibrated confidence promotes the entire output.
+        # Replay the raw columns in the dtype used for fitting and live prediction.
+        raw = out[a][:, :-2].astype(prev[a].dtype, copy=False)
+        _, score = h.predict(*calibration_inputs(raw), domain)
         np.testing.assert_allclose(score, out[a][:, -2], atol=1e-6)
         np.testing.assert_array_equal(score >= t, out[a][:, -1].astype(bool))
         accepted[a] = int(out[a][:, -1].sum())
