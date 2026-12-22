@@ -172,12 +172,14 @@ class Serve:
 
     def run(self, items, arms, live=False, check=False, fitted=None):
         domains = {t: np.eye(len(self.ds))[i : i + 1] for i, t in enumerate(self.ds)}
+        refinement = getattr(self.experiment, "refinement", {})
         times = {a: [] for a in arms}
         outputs = {a: [] for a in arms}
         routes = {a: [] for a in arms}
         for i in range(-32, len(items)):
             if i in (-32, 0):
                 tails = {a: TailGate(t) for a, t in self.cuts.items()}
+                stream = {a: gate.start() for a, (_, _, gate) in refinement.items()}
             row, x, data = items[i]
             task = row["workflow"]
             offset = i % len(arms)
@@ -196,19 +198,35 @@ class Serve:
                     else:
                         pack_trigrams(texts, self.view)
                         b = dict(b, grams=self.ids.copy_(self.page, non_blocking=True))
+                if name in refinement:
+                    a = refinement[name][0]
                 fn, graph = self.calls[task, a]
                 out = graph(b)
+                if name in refinement:
+                    _, second, gate = refinement[name]
+                    if gate.choose(out.numpy(), domains[task], stream[name]):
+                        a = second
+                        fn, graph = self.calls[task, a]
+                        out = graph(b)
+                    # Compare either route using the same observables.
+                    out = out[:, :11]
                 if fitted is not None:
-                    calibrator, threshold = fitted[name]
+                    calibrator, threshold, *partial = fitted[name]
                     raw = out.numpy()
-                    _, confidence = calibrator.predict(*calibration_inputs(raw), domains[task])
-                    out = torch.from_numpy(
-                        np.column_stack((raw, confidence, confidence >= threshold))
-                    )
+                    inputs = (*calibration_inputs(raw), domains[task])
+                    _, confidence = calibrator.predict(*inputs)
+                    columns = [raw, confidence, confidence >= threshold]
+                    if partial:
+                        field = partial[0]
+                        columns.append(field.emit(raw[:, :5], field.predict(*inputs)))
+                    out = torch.from_numpy(np.column_stack(columns))
                 dt = 1000 * (perf_counter() - start)
                 if i >= 0:
                     if check and name in self.experiment.base:
-                        torch.testing.assert_close(fn(b).cpu(), out, atol=1e-5, rtol=1e-5)
+                        eager = fn(b).cpu()
+                        if name in refinement:
+                            eager = eager[:, :11]
+                        torch.testing.assert_close(eager, out, atol=1e-5, rtol=1e-5)
                     times[name].append(dt)
                     outputs[name].append(out)
                     routes[name].append(a)

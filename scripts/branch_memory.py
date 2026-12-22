@@ -128,7 +128,7 @@ class SemanticResolver:
         return resolve
 
 
-def prepare():
+def glossary():
     train = {s: i for i, group in enumerate(RELATIONS) for s in (*group, *EXTRA[i])}
     mixed = [
         a[0] + " " + b[0]
@@ -151,6 +151,11 @@ def prepare():
     assert set(train).isdisjoint(NEGATIVE)
     for words in tests.values():
         assert set(words).isdisjoint([*train, *NEGATIVE])
+    return train, tests
+
+
+def prepare():
+    train, tests = glossary()
     # Encode training and held-out phrases in separate calls.
     table = embed([*train, *NEGATIVE])
 

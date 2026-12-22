@@ -42,14 +42,14 @@ def variants(seed):
             yield "light", native.encoder, native.first
 
 
-def main():
+def main(model_factory=variants, directory=ROOT):
     payments = archive(PREVIOUS / "payments.xes.gz", PAYMENTS)
     sources = dict(datasets((("payments", payments, travel_cuts(), 3),)))
     for seed in SEEDS:
-        models = list(variants(seed))
+        models = list(model_factory(seed))
         results = {}
         for name, (data, phrases, pairs, ids, onehot, e5) in sources.items():
-            dest = ROOT / name
+            dest = directory / name
             dest.mkdir(exist_ok=True)
             print("domain", name, seed, flush=True)
             tables = [
@@ -64,7 +64,7 @@ def main():
                     features(prob[i], data[i], pairs) for i in (1, 2, 3)
                 ]
         for tag, domains in results.items():
-            evaluate(seed, tag, domains, directory=ROOT)
+            evaluate(seed, tag, domains, directory=directory)
 
 
 if __name__ == "__main__":
