@@ -17,10 +17,32 @@ class NativeStudent(nn.Module):
         return F.normalize(self.project(self.table(ids).sum(-2)), dim=-1)
 
 
-def trigrams(text, width=384):
+def _bounded_bytes(text, width):
     data = b"^" + text.casefold().encode() + b"$"
     if len(data) > width + 2:
         data = data[: width // 2 + 1] + data[-(width + 1 - width // 2) :]
+    return data
+
+
+def pack_trigrams(texts, out):
+    """Vectorize byte hashing in a reusable integer staging array."""
+    import numpy as np
+
+    if (
+        out.ndim != 2
+        or out.shape[0] != len(texts)
+        or out.dtype.kind not in "iu"
+        or out.itemsize < 2
+    ):
+        raise ValueError("expected an integer matrix with one row per segment")
+    out.fill(0)
+    for row, text in zip(out, texts, strict=True):
+        data = np.frombuffer(_bounded_bytes(text, len(row)), dtype=np.uint8).astype(np.int32)
+        row[: len(data) - 2] = 1 + (data[:-2] * 65536 + data[1:-1] * 256 + data[2:]) % 8191
+
+
+def trigrams(text, width=384):
+    data = _bounded_bytes(text, width)
     ids = [
         1 + (a * 65536 + b * 256 + c) % 8191
         for a, b, c in zip(data, data[1:], data[2:], strict=False)

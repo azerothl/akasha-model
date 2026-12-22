@@ -137,16 +137,20 @@ def stream(rng, length, bits, styles, fault):
 
 def generate(split):
     seed = {"fit": 873, "risk": 941, "test": 1091, "confirm": 2027}[split]
+    return histories(DOMAINS[split], STYLES[split], seed)
+
+
+def histories(domains, styles, seed):
     rng = random.Random(seed)
     result = []
     for length in (8, 16, 32):
         hosts = []
-        rows, y, _ = cases(DOMAINS[split], seed + length, 10, host=hosts)
+        rows, y, _ = cases(domains, seed + length, 10, host=hosts)
         faults = list(FAULTS) * (len(rows) // len(FAULTS))
         rng.shuffle(faults)
         resolved, latest, active, times = [], [], [], []
         for row, bits, fault in zip(rows, hosts, faults, strict=True):
-            current, naive, elapsed = stream(rng, length, bits, STYLES[split], fault)
+            current, naive, elapsed = stream(rng, length, bits, styles, fault)
             times.append(elapsed)
             active.append(all(current.values()))
             order = list(FIELDS)
