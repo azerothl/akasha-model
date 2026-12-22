@@ -117,8 +117,7 @@ def score(seed, arm, prob, data, pairs, calls=None):
     return mu, std, w, t
 
 
-def fit(seed, arm, table, data, pairs, *, directory=ROOT, forecast=None, selective=False):
-    torch.manual_seed(seed)
+def process_inputs(table, data, forecast):
     h = [torch.cat((table[ix].flatten(1), gaps), 1) for ix, gaps, _ in data]
     if forecast is not None:
         with torch.no_grad():
@@ -126,9 +125,14 @@ def fit(seed, arm, table, data, pairs, *, directory=ROOT, forecast=None, selecti
                 torch.cat((row, forecast(table[ix])), 1)
                 for row, (ix, _, _) in zip(h, data, strict=True)
             ]
+    return h
+
+
+def train_head(h, labels, pairs, selective=False):
+    confidence = None
     net = nn.Sequential(
-        nn.LayerNorm(h[0].size(1)),
-        nn.Linear(h[0].size(1), 96),
+        nn.LayerNorm(h.size(1)),
+        nn.Linear(h.size(1), 96),
         nn.GELU(),
         nn.Dropout(0.15),
         nn.Linear(96, len(pairs)),
@@ -143,17 +147,25 @@ def fit(seed, arm, table, data, pairs, *, directory=ROOT, forecast=None, selecti
     body = net[:-1]
     opt = torch.optim.AdamW(params, lr=0.002, fused=True)
     for _ in range(320):
-        idx = torch.randint(len(h[0]), (96,), device="cuda")
-        hidden = body(h[0][idx])
+        idx = torch.randint(len(h), (96,), device="cuda")
+        hidden = body(h[idx])
         logits = net[-1](hidden)
-        labels = data[0][2][idx]
-        loss = F.cross_entropy(logits, labels)
+        target = labels[idx]
+        loss = F.cross_entropy(logits, target)
         if selective:
-            loss = loss + 0.4 * selective_cost(logits, confidence(hidden).flatten(), labels)
+            loss = loss + 0.4 * selective_cost(logits, confidence(hidden).flatten(), target)
         opt.zero_grad()
         loss.backward()
         opt.step()
     net.eval()
+    return net, confidence
+
+
+def fit(seed, arm, table, data, pairs, *, directory=ROOT, forecast=None, selective=False):
+    torch.manual_seed(seed)
+    h = process_inputs(table, data, forecast)
+    net, confidence = train_head(h[0], data[0][2], pairs, selective)
+    body = net[:-1]
     with torch.no_grad():
         prob = [net(x).softmax(1) for x in h]
         if selective:

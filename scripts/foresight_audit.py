@@ -59,10 +59,23 @@ def states(seed, mem, candidates):
             )
 
 
-def reliability(seed, split, parts, ds, readers, mem, students, data, policy):
+def reliability(
+    seed,
+    split,
+    parts,
+    ds,
+    readers,
+    mem,
+    students,
+    data,
+    policy,
+    *,
+    arms=("scale", "safe", "compact", "slim"),
+):
     rows = parts[split]
     domain = np.array([[int(t == row["workflow"]) for t in ds] for row in rows])
-    for arm in ("scale", "safe", "compact", "slim"):
+    hits = {}
+    for arm in arms:
         record = np.zeros((len(rows), 8))
         for t, (ix, v, ids, prior) in data.items():
             logits, success = score(arm, t, readers[t], mem, students, v, ids, prior)
@@ -89,9 +102,10 @@ def reliability(seed, split, parts, ds, readers, mem, students, data, policy):
             )
         h = policy["calibration"][arm]
         cal = Hierarchy(np.array(h["field"]), np.array(h["joint"]))
-        mass = record[:, [0, 7]] if arm in ("safe", "slim") else record[:, 0]
+        mass = record[:, [0, 7]] if success is not None else record[:, 0]
         _, c = cal.predict(mass, record[:, 1:6], domain)
         y = record[:, 6]
+        hits[arm] = y
         for kind, p in (("raw", record[:, 7]), ("calibrated", c)):
             accept = p >= 0.95
             ranked = np.argsort(-p, kind="stable")[: len(rows) // 10]
@@ -113,6 +127,7 @@ def reliability(seed, split, parts, ds, readers, mem, students, data, policy):
                 ),
                 flush=True,
             )
+    return hits
 
 
 @torch.no_grad()

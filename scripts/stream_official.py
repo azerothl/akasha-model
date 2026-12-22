@@ -460,12 +460,16 @@ def run(folder, frozen=False, experiment=None):
         del service, calls
     if frozen:
         return
-    for a, b in experiment.pairs:
+    paired_intervals(records, experiment.pairs, ds, parts["test"])
+
+
+def paired_intervals(records, pairs, ds, rows):
+    for a, b in pairs:
         diff = (np.array(records[a]) - np.array(records[b])).mean(0)
         rng = np.random.default_rng(128)
         sampled = []
         for t in ds:
-            delta = diff[[r["workflow"] == t for r in parts["test"]]]
+            delta = diff[[r["workflow"] == t for r in rows]]
             sampled.append(rng.choice(delta, (10000, len(delta))).sum(1))
         print(
             json.dumps(
