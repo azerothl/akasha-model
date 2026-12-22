@@ -248,10 +248,11 @@ class Serve:
         }
 
 
-def evaluate(seed, name, sets, times, routes):
+def evaluate(seed, name, sets, times, routes, *, hierarchy=None):
     cal, risk, test = sets
     mass, margin, domain, correct = cal
-    hierarchy = Hierarchy.fit(mass, margin, domain, correct)
+    if hierarchy is None:
+        hierarchy = Hierarchy.fit(mass, margin, domain, correct)
     rp, rc = hierarchy.predict(*risk[:3])
     p, c = hierarchy.predict(*test[:3])
     bad = ~risk[3]

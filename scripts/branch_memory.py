@@ -88,7 +88,8 @@ EXPECTED = (0, 1, 0, 2, 3, 1, 0, 1, 1, 1, 1)
 
 
 class SemanticResolver:
-    def __init__(self, index, table, glossary):
+    def __init__(self, index, table, glossary, *, embedder=embed):
+        self.embedder = embedder
         self.index = index
         self.table = table
         self.glossary = glossary
@@ -99,7 +100,7 @@ class SemanticResolver:
             return []
         missing = sorted(set(names).difference(self.table))
         if missing:
-            self.table.update(embed(missing))
+            self.table.update(self.embedder(missing))
         op = self.index.classify(torch.stack([self.table[s] for s in names])).tolist()
         for i, s in enumerate(names):
             # Two explicit and incompatible operators in one span are ambiguous.

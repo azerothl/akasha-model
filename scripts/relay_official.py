@@ -74,22 +74,24 @@ def labels(rows, ds):
     return y, domain
 
 
-def service(seed, ds, samples):
+def service(seed, ds, samples, *, base=BASE, arms=ARMS, candidates=None):
     v, m, _, old, _ = components(seed)
     suffix = restore(seed, ds)
     readers = heads(seed, ds)
     mem = memory(seed, ds)
     students = Branch().students(seed, ds)
-    students["candidates"].update({kind: Compact(seed, kind, ds) for kind in KINDS})
+    if candidates is None:
+        candidates = {kind: Compact(seed, kind, ds) for kind in KINDS}
+    students["candidates"].update(candidates)
     calls = {}
     for task, d in ds.items():
         sample = next(b for row, _, b in samples if row["workflow"] == task)
-        for arm in BASE:
+        for arm in base:
             fn = model_fn(
                 arm, d, suffix[task], old["weight"], v, m, readers[task], mem, students, task
             )
             calls[task, arm] = fn, Replay(fn, prepared(arm, sample))
-    experiment = SimpleNamespace(arms=ARMS, base=ARMS, limited={}, routed={}, refinement={})
+    experiment = SimpleNamespace(arms=arms, base=arms, limited={}, routed={}, refinement={})
     return Serve(ds, calls, {}, {}, experiment)
 
 
@@ -98,19 +100,20 @@ def dispatch(svc, sets):
 
 
 def checked(svc, items, check=False):
-    outs, times, routes = svc.run(items, ARMS, check=check)
-    for name, (first, capped) in CASCADE.items():
-        chosen = np.array(routes[name]) == "fix"
-        if capped:
+    outs, times, routes = svc.run(items, svc.experiment.arms, check=check)
+    for name, (first, second, gate) in svc.experiment.refinement.items():
+        chosen = np.array(routes[name]) == second
+        if gate.capped:
             assert np.convolve(chosen.astype(int), np.ones(100), mode="full").max() <= 4
-        expected = np.where(chosen[:, None], outs["fix"][:, :11], outs[first][:, :11])
+        expected = np.where(chosen[:, None], outs[second][:, :11], outs[first][:, :11])
         np.testing.assert_array_equal(outs[name], expected)
     return outs, times, routes
 
 
-def field_report(seed, name, sets):
+def field_report(seed, name, sets, *, model=None):
     cal, risk, test = sets
-    model = Partial.fit(*cal)
+    if model is None:
+        model = Partial.fit(*cal)
     prob = model.predict(*risk[:3])
     model.cutoff, bounds = partial_certificate(prob, risk[3])
     p = model.predict(*test[:3])
@@ -209,7 +212,7 @@ def replay(seed, svc, items, parts, state):
         for k, v in state["models"].items()
     }
     prev, _, dispatches = checked(svc, items["test"])
-    outputs, cost, routes = svc.run(items["test"], ARMS, live=True, fitted=fitted)
+    outputs, cost, routes = svc.run(items["test"], svc.experiment.arms, live=True, fitted=fitted)
     domain = labels(parts["test"], svc.ds)[1]
     accepted, emitted, details = {}, {}, {}
     for a, out in outputs.items():
@@ -225,7 +228,7 @@ def replay(seed, svc, items, parts, state):
         np.testing.assert_array_equal(field.emit(raw[:, :5], field.predict(*inputs)), out[:, -5:])
         accepted[a] = int(out[:, -6].sum())
         emitted[a] = int((out[:, -5:] >= 0).sum())
-        if a in CASCADE:
+        if a in svc.experiment.refinement:
             use = np.array(routes[a]) == "fix"
             details[a] = dict(
                 calls=int(use.sum()),
@@ -263,7 +266,7 @@ def replay(seed, svc, items, parts, state):
 
 
 @torch.no_grad()
-def main(folder, frozen, compare_joint=False):
+def inputs(folder):
     parts = partitions(folder)
     ds, packed = prepare(folder)
     items = {
@@ -275,6 +278,12 @@ def main(folder, frozen, compare_joint=False):
         [(t, dict(b, vec=vec[i : i + 1], grams=ids[i : i + 1])) for i, (t, b) in enumerate(packed)],
         ds,
     )
+    return parts, ds, items
+
+
+@torch.no_grad()
+def main(folder, frozen, compare_joint=False):
+    parts, ds, items = inputs(folder)
     records = {a: [] for a in ARMS}
     for seed in SEEDS:
         path = ROOT / f"policy-{seed}.json"

@@ -142,6 +142,28 @@ class Agreement:
         return a.masked_fill(a != b, -1)
 
 
+def report(seed, tag, resolver, tests):
+    for name, words in tests.items():
+        pred = resolver.classify(words)
+        right = sum(a == b for a, b in zip(pred, words.values(), strict=True))
+        wrong = sum(a != -1 and a != b for a, b in zip(pred, words.values(), strict=True))
+        print(
+            json.dumps(
+                dict(
+                    seed=seed,
+                    method=tag,
+                    probe=name,
+                    n=len(pred),
+                    pred=pred,
+                    correct=right,
+                    rejected=pred.count(-1),
+                    wrong=wrong,
+                )
+            ),
+            flush=True,
+        )
+
+
 def methods(seed, train, tests, table):
     def vectors(words):
         return torch.stack([table[s] for s in words])
@@ -163,25 +185,7 @@ def methods(seed, train, tests, table):
         ("supported", LocalSupport(metric, nearest, keys, neg)),
     ):
         resolver = SemanticResolver(model, table, train)
-        for name, words in tests.items():
-            pred = resolver.classify(words)
-            right = sum(a == b for a, b in zip(pred, words.values(), strict=True))
-            wrong = sum(a != -1 and a != b for a, b in zip(pred, words.values(), strict=True))
-            print(
-                json.dumps(
-                    dict(
-                        seed=seed,
-                        method=tag,
-                        probe=name,
-                        n=len(pred),
-                        pred=pred,
-                        correct=right,
-                        rejected=pred.count(-1),
-                        wrong=wrong,
-                    )
-                ),
-                flush=True,
-            )
+        report(seed, tag, resolver, tests)
         result[tag] = resolver
     return result
 

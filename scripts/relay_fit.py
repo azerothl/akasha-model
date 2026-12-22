@@ -58,7 +58,7 @@ def training(rows, data, ds, readers, teacher):
     return result
 
 
-def fit(seed, kind, train, source, windows):
+def fit(seed, kind, train, source, windows, *, save=True):
     torch.manual_seed(seed)
     net = Transfer(len(train), kind in ("pairs", "structure")).cuda()
     net.net.load_state_dict(source.net.state_dict())
@@ -85,7 +85,14 @@ def fit(seed, kind, train, source, windows):
         i = torch.randint(len(ids), (48,), device="cuda")
         out = net(t, ids[i], options, source.state["bias"][name], indices)
         loss = (
-            distillation(out, tuple(v[i] for v in teacher), labels[i], indices, kind, align)
+            distillation(
+                out,
+                tuple(v[i] if v is not None else None for v in teacher),
+                labels[i],
+                indices,
+                kind,
+                align,
+            )
             + 0.25 * process
         )
         opt.zero_grad()
@@ -93,6 +100,8 @@ def fit(seed, kind, train, source, windows):
         opt.step()
     assert torch.isfinite(loss)
     print(seed, kind, step + 1, float(loss.detach()), flush=True)
+    if not save:
+        return net
     torch.save(
         dict(
             model=net.state_dict(),

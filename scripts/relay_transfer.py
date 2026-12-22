@@ -27,7 +27,7 @@ def compacts(seed, ds):
 
 
 @torch.no_grad()
-def audit(ds):
+def audit(ds, models=compacts):
     *_, bank, targets = next(domains())
     held = []
     for events in traces("loans"):
@@ -39,7 +39,7 @@ def audit(ds):
     grams = torch.tensor([trigrams(t, 64) for t in targets], device="cuda")
     for seed in SEEDS:
         reference = trained(seed, "scale"), frozen(seed, "scale").first
-        for tag, encoder, first in (("greedy", *reference), *compacts(seed, ds)):
+        for tag, encoder, first in (("greedy", *reference), *models(seed, ds)):
             codes = encoder(grams)
             seq = encoder(ids)[x]
             pred = []
@@ -62,9 +62,9 @@ def audit(ds):
             )
 
 
-def main(folder):
+def main(folder, models=compacts, directory=ROOT):
     ds = decoders(partitions(folder)["train"])
-    audit(ds)
+    audit(ds, models)
 
     def variants(seed):
         roll = frozen(seed, "scale")
@@ -73,9 +73,9 @@ def main(folder):
             trained(seed, "scale").requires_grad_(False),
             predictors("scale", seed, roll)["greedy"],
         )
-        yield from compacts(seed, ds)
+        yield from models(seed, ds)
 
-    transfer(variants, ROOT)
+    transfer(variants, directory)
 
 
 if __name__ == "__main__":
