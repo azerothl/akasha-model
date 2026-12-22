@@ -22,11 +22,15 @@ from akasha_model.history_fusion import trigrams
 from akasha_model.stream_forecast import NextContext
 
 
-def main():
-    cuts = [
+def travel_cuts():
+    return [
         datetime(y, m, 1, tzinfo=timezone.utc).timestamp()
         for y, m in ((2017, 1), (2018, 6), (2018, 8), (2018, 10), (2019, 1))
     ]
+
+
+def main():
+    cuts = travel_cuts()
     with (ROOT / "travel.jsonl").open(encoding="utf8") as f:
         rows = [r for line in f if (r := example(json.loads(line), cuts)) is not None]
     data, phrases, markov, pairs = encode_rows(rows)

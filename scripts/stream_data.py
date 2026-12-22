@@ -27,9 +27,12 @@ FILES = {
 
 
 def traces(name):
-    path, digest = FILES[name]
+    yield from archive(*FILES[name])
+
+
+def archive(path, digest, include_states=False):
     if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-        raise ValueError(f"unexpected archive for {name}")
+        raise ValueError(f"unexpected archive for {path.name}")
     with gzip.open(path) as f:
         for _, node in ET.iterparse(f):
             if node.tag.rsplit("}", 1)[-1] != "trace":
@@ -43,7 +46,12 @@ def traces(name):
                     for v in event
                     if v.get("key") in ("concept:name", "time:timestamp", "lifecycle:transition")
                 }
-                if d.get("lifecycle:transition", "complete").lower() == "complete":
+                if include_states:
+                    activity = d["concept:name"] + " " + d["lifecycle:transition"]
+                    events.append(
+                        (datetime.fromisoformat(d["time:timestamp"]).timestamp(), activity)
+                    )
+                elif d.get("lifecycle:transition", "complete").lower() == "complete":
                     events.append(
                         (datetime.fromisoformat(d["time:timestamp"]).timestamp(), d["concept:name"])
                     )

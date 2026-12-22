@@ -30,10 +30,10 @@ def restore_net(seed, kind):
     return net.eval()
 
 
-def process_data():
+def process_data(sources=None):
     batches = []
-    for domain in ("loans", "fines"):
-        with (ROOT / f"{domain}.jsonl").open(encoding="utf8") as f:
+    for domain, path in (sources or {k: ROOT / f"{k}.jsonl" for k in ("loans", "fines")}).items():
+        with path.open(encoding="utf8") as f:
             rows = [json.loads(line) for line in f]
         texts = sorted({v for x, _ in rows for v in x})
         future = sorted({y for _, y in rows})

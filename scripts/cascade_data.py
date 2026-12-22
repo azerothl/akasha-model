@@ -35,12 +35,14 @@ def traces(path):
                 node.clear()
 
 
-def example(events, cuts=CUTS):
-    if len(events) < 6:
+def example(events, cuts=CUTS, *, observation=6):
+    if not 1 <= observation <= 6:
+        raise ValueError("observation must be in [1,6]")
+    if len(events) < observation:
         return None
     if any(a[0] > b[0] for a, b in zip(events, events[1:], strict=False)):
         raise ValueError("event order")
-    now = events[5][0]
+    now = events[observation - 1][0]
     split = next(
         (
             i
@@ -53,6 +55,7 @@ def example(events, cuts=CUTS):
         return None
     # Consume the entire timestamp before making a prediction.
     observed = [e for e in events if e[0] <= now][-6:]
+    observed = [(observed[0][0], "<start>")] * (6 - len(observed)) + observed
     future = [e[1] for e in events if now < e[0] <= now + HORIZON]
     target = tuple((future + [END, END])[:2])
     texts = tuple(
