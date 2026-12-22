@@ -93,7 +93,9 @@ def single_field(seed, name, sets):
     )
 
 
-def qualify(seed, svc, items, parts, records, *, cascade=True):
+def qualify(
+    seed, svc, items, parts, records, *, cascade=True, extra_policy=None, large_arms=("fix",)
+):
     if cascade:
         outputs, _, _ = svc.run(items["cal"], BASE)
         y, d = labels(parts["cal"], svc.ds)
@@ -118,7 +120,7 @@ def qualify(seed, svc, items, parts, records, *, cascade=True):
         records[k].append(hits)
         if k in ("v0", "plain", "soft_open"):
             continue
-        train = held["scale" if k == "fix" else "compact"]
+        train = held["scale" if k in large_arms else "compact"]
         cross = (train, *data[1:])
         _, params[k] = measure(k, "held_" + k, cross)
         single_field(seed, k, cross)
@@ -126,6 +128,8 @@ def qualify(seed, svc, items, parts, records, *, cascade=True):
             hierarchy, partial, weights = adapt(train, data[0])
             print(json.dumps(dict(seed=seed, blend=k, weights=weights)), flush=True)
             _, params[k] = measure(k, "adapt_" + k, data, hierarchy, partial)
+        if extra_policy is not None:
+            params[k] = extra_policy(seed, k, train, data, measure, params[k])
         if k == "proxy":
             # The proxy and its calibration use only training labels. Preserve
             # the official 100-case result, then run a separate 200-case audit.

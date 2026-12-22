@@ -12,7 +12,7 @@ def records(path):
         return [json.loads(line) for line in file if line.startswith("{")]
 
 
-def compare(official, first, second, seeds=(17, 29, 41)):
+def compare(official, first, second, seeds=(17, 29, 41), *, tags=None):
     """Screen candidates without changing defaults or pooling certification sets."""
     runs = [[r for r in rows if "full" in r] for rows in (first, second)]
     for run in runs:
@@ -31,6 +31,7 @@ def compare(official, first, second, seeds=(17, 29, 41)):
     stats = {}
     for k in sorted(names):
         tag = k if k in ("v0", "plain") else "adapt_" + k
+        tag = (tags or {}).get(k, tag)
         rows = [r for r in official if r.get("arm") == tag]
         if sorted(r["seed"] for r in rows) != sorted(seeds):
             raise ValueError(f"missing or repeated qualification for {k}")

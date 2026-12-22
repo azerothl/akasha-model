@@ -194,7 +194,7 @@ def qualify(seed, svc, items, parts, records):
     )
 
 
-def replay(seed, svc, items, parts, state):
+def replay(seed, svc, items, parts, state, *, restore_policy=None):
     assert state["tasks"] == list(svc.ds)
     dispatch(
         svc,
@@ -211,6 +211,9 @@ def replay(seed, svc, items, parts, state):
         )
         for k, v in state["models"].items()
     }
+    if restore_policy is not None:
+        for name, config in state["models"].items():
+            fitted[name] = restore_policy(config, fitted[name])
     prev, _, dispatches = checked(svc, items["test"])
     outputs, cost, routes = svc.run(items["test"], svc.experiment.arms, live=True, fitted=fitted)
     domain = labels(parts["test"], svc.ds)[1]

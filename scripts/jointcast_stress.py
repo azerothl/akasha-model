@@ -19,13 +19,15 @@ from akasha_model.history_fusion import trigrams
 
 
 @torch.no_grad()
-def main(folder):
+def main(
+    folder, *, factory=build, views=("order", "noise", "shift"), transform=variants, audit=None
+):
     parts, ds, items = inputs(folder)
     source = parts["test"]
     y, _ = labels(source, ds)
     encoder = LocalEncoder()
-    for view in ("order", "noise", "shift"):
-        rows = list(variants(source, view))
+    for view in views:
+        rows = list(transform(source, view))
         assert np.array_equal(labels(rows, ds)[0], y)
         strings = texts(rows)
         ids = torch.tensor([trigrams(t) for t in strings], device="cuda").view(-1, 3, 384)
@@ -33,10 +35,12 @@ def main(folder):
         items[view] = pack(rows, batches(rows, (vectors.view(-1, 3, 384), ids)), ds)
     del encoder
     for seed in SEEDS:
-        svc = build(seed, ds, items["test"])
+        svc = factory(seed, ds, items["test"])
         clean, _, _ = checked(svc, items["test"])
-        for view in ("order", "noise", "shift"):
+        for view in views:
             perturbed, _, _ = checked(svc, items[view])
+            if audit is not None:
+                audit(seed, svc, view, items[view], perturbed)
             for name, out in perturbed.items():
                 pred = out[:, :5]
                 original = clean[name][:, :5]

@@ -59,18 +59,22 @@ def audit(ds, models=compacts, *, decoder=None):
                     pred.append(choice)
                     seq = torch.cat((seq[:, 1:], codes[choice, None]), 1)
                 matches = torch.stack(pred, 1) == y
-            print(
-                json.dumps(
-                    dict(
-                        seed=seed,
-                        rollout=tag,
-                        n=(y != -1).sum(0).tolist(),
-                        hits=matches.sum(0).tolist(),
-                        complete=int(matches.all(1).sum()),
-                    )
-                ),
-                flush=True,
-            )
+            outputs = [(tag, matches)]
+            if decoder is None and getattr(first, "transition", None) is not None:
+                outputs.append((tag + "_beam", first.decode(seq, bank) == y))
+            for label, correct in outputs:
+                print(
+                    json.dumps(
+                        dict(
+                            seed=seed,
+                            rollout=label,
+                            n=(y != -1).sum(0).tolist(),
+                            hits=correct.sum(0).tolist(),
+                            complete=int(correct.all(1).sum()),
+                        )
+                    ),
+                    flush=True,
+                )
 
 
 def main(folder, models=compacts, directory=ROOT):

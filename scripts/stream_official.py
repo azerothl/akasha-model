@@ -173,6 +173,7 @@ class Serve:
     def run(self, items, arms, live=False, check=False, fitted=None):
         domains = {t: np.eye(len(self.ds))[i : i + 1] for i, t in enumerate(self.ds)}
         refinement = getattr(self.experiment, "refinement", {})
+        preprocessors = getattr(self, "preprocessors", {})
         times = {a: [] for a in arms}
         outputs = {a: [] for a in arms}
         routes = {a: [] for a in arms}
@@ -184,14 +185,24 @@ class Serve:
             task = row["workflow"]
             offset = i % len(arms)
             for name in arms[offset:] + arms[:offset]:
+                # Prepack the filtered native view outside graph timing only.
+                alternate = None
+                if not live and name in preprocessors:
+                    filtered = preprocessors[name](row)
+                    if filtered is not row:
+                        pack_trigrams(segments(filtered), self.view)
+                        alternate = self.ids.copy_(self.page, non_blocking=True)
                 start = perf_counter()
                 desc = x
                 if live and name != "v0":
-                    texts = segments(row)
+                    current = preprocessors[name](row) if name in preprocessors else row
+                    texts = segments(current)
                     if name in self.experiment.limited or name in self.experiment.routed:
                         desc = describe(row, texts, self.ds)
                 a = choose(name, row, desc, self.policy, self.gates, tails, self.experiment)
                 b = prepared(a, data)
+                if alternate is not None:
+                    b = dict(b, grams=alternate)
                 if live and a != "v0":
                     if a in E5:
                         b = dict(b, vec=self.encoder(texts, 160)[None])
