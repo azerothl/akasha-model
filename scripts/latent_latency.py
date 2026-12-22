@@ -22,6 +22,8 @@ class Replay:
     """One CUDA graph for one known schema, including the final decoder."""
 
     def __init__(self, fn, b):
+        # Captured kernels depend on the addresses of tensors held by the closure.
+        self._owner = fn
         self.lock = Lock()
         self.static = {k: v.clone() for k, v in b.items()}
         self.stream = torch.cuda.Stream()

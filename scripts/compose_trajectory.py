@@ -15,8 +15,7 @@ def profile(board):
     return [next((20 - i for i, row in enumerate(board) if row[j]), 0) for j in range(10)]
 
 
-def collect(start, count):
-    rows = []
+def histories(start, count):
     for seed in range(start, start + count):
         rng = random.Random(seed)
         board = game.empty_board()
@@ -38,6 +37,12 @@ def collect(start, count):
                     profile(board),
                 )
             )
+        yield history
+
+
+def collect(start, count):
+    rows = []
+    for history in histories(start, count):
         for a, b, c in zip(history[3:], history[4:], history[5:], strict=False):
             rows.append((a[0], a[1:4], b[1:4], a[4], b[4], c[1], c[2]))
     return tuple(torch.tensor(x, device="cuda") for x in zip(*rows, strict=True))
