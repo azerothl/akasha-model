@@ -59,8 +59,13 @@ def stage(net, m, plans, b, previous):
     return torch.cat((h, rank, k[:, None], rank.argmax(1, keepdim=True), risk[:, None]), 1)
 
 
-def graphs(net, m, plans, item, previous):
-    head = Replay(lambda b: stage(net, m, plans, b, previous), item)
+def graphs(net, m, plans, item, previous, stage_fn=None):
+    head = Replay(
+        lambda b: (
+            stage(net, m, plans, b, previous) if stage_fn is None else stage_fn(net, m, plans, b)
+        ),
+        item,
+    )
     state = {"s": head.output}
     follow = {
         size: Replay(
