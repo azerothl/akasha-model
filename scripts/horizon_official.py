@@ -1,7 +1,7 @@
 """Dispatch to one CUDA graph per schema. Calibrate on separate dossiers."""
 
+import argparse
 import json
-import sys
 from pathlib import Path
 from time import perf_counter
 
@@ -15,6 +15,7 @@ from transition_fit import DEST, official_inputs, restore_step
 from akasha_model.hybrid_bench import predict
 from akasha_model.latent_joint import evidence
 from akasha_model.risk_bound import certificate
+from akasha_model.semantic_world import SharedWorld
 
 ARMS = ("v0", "joint", "step")
 
@@ -29,6 +30,9 @@ def build(name, v, m, d, w, net):
             p = m.filter(b)[0].softmax(-1)
             p = F.pad(p, (0, 5 - p.shape[-1])).reshape(-1, 5, 5)
             scores = d.scores(p) + w * d.bias
+        elif isinstance(net, SharedWorld):
+            p, z, c = evidence(m, b)
+            scores = net.score(name, z, c, d.scores(p) + w * d.bias, d.options)
         else:
             scores = net(*official_inputs(evidence(m, b), d, w), d.options)[0]
         mass, idx = scores.softmax(1).max(1)
@@ -44,29 +48,48 @@ def evaluate(rows, fn):
 
 
 @torch.inference_mode()
-def run(folder):
+def run(folder, semantic=False):
     parts = partitions(folder)
     ds, packed = prepare(folder)
     y = torch.tensor([[q["label"] for q in r["questions"]] for r in parts["test"]])
     for seed in SEEDS:
         v, m, _, old, _ = components(seed)
+        extra = {}
+        if semantic:
+            for tag in ("official", "joint", "contrast"):
+                model = SharedWorld(ds).cuda()
+                model.load_state_dict(
+                    torch.load(
+                        Path("runs/semantic") / f"{tag}-{seed}.pt",
+                        weights_only=True,
+                        map_location="cuda",
+                    )
+                )
+                extra["adapter_" + tag] = model.eval()
+        arms = (*ARMS, *extra)
+        risks = {k: [] for k in arms}
         calls = {}
         selected = {}
         cal = []
         for task, d in ds.items():
             net = restore_step(DEST / f"{task}-{seed}.pt")
             fns = {name: build(name, v, m, d, old["weight"], net) for name in ARMS}
+            for tag, adapter in extra.items():
+                fns[tag] = build(task, v, m, d, old["weight"], adapter)
             rows = [r for r in parts["cal"] if r["workflow"] == task]
 
             def quality(fn, rows=rows):
                 wrong = evaluate(rows, fn)[1]
                 return int(wrong.any(1).sum()), int(wrong.sum())
 
-            choice = min(ARMS, key=lambda k: quality(fns[k]))
+            choice = min(arms, key=lambda k: quality(fns[k]))
             selected[task] = choice
             conf, wrong = evaluate([r for r in parts["risk"] if r["workflow"] == task], fns[choice])
             cal.append((conf, wrong.any(1)))
             for k, fn in fns.items():
+                if semantic:
+                    mass, miss = evaluate([r for r in parts["risk"] if r["workflow"] == task], fn)
+                    risks[k].append((mass, miss.any(1)))
                 samples = [b for task_id, b in packed if task_id == task]
                 g = Replay(fn, samples[0])
                 for b in samples[::10]:
@@ -74,13 +97,13 @@ def run(folder):
                 calls[task, k] = (fn, g)
         # Keep every closure alive so graph parameters retain their addresses.
         for task, b in packed:
-            for k in ARMS:
+            for k in arms:
                 fn, g = calls[task, k]
                 torch.testing.assert_close(fn(b).cpu(), g(b), atol=1e-5, rtol=1e-5)
         cut, bounds = certificate(
             *(torch.cat(t) for t in zip(*cal, strict=True)), grid=(0.0, 0.1, 0.25, 0.5)
         )
-        names = [*ARMS, "conditional"]
+        names = [*arms, "conditional"]
         times = {k: [] for k in names}
         outs = {k: [] for k in names}
         for i in range(-32, len(packed)):
@@ -103,6 +126,12 @@ def run(folder):
                     dict(
                         seed=seed,
                         arm=name,
+                        bound=certificate(
+                            *(torch.cat(t) for t in zip(*risks[name], strict=True)),
+                            grid=(0.0, 0.1, 0.25, 0.5),
+                        )
+                        if semantic and name in risks
+                        else None,
                         hits=int(correct.all(1).sum()),
                         fields=int(correct.sum()),
                         ms=np.percentile(times[name], [50, 95]).tolist(),
@@ -116,4 +145,8 @@ def run(folder):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--semantic", action="store_true")
+    args = parser.parse_args()
+    run(args.folder, args.semantic)

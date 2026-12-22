@@ -15,6 +15,7 @@ from torch.nn import functional as F
 from transition_transfer import bank, group
 
 from akasha_model.composition import independent
+from akasha_model.coverage import field_evidence, field_risk
 from akasha_model.episode import similarities
 from akasha_model.guarded_memory import decide, release_cut, support_features
 from akasha_model.hybrid_bench import predict
@@ -62,7 +63,13 @@ def detector(config, data):
 def assess(config, sim, tuples, params):
     head, _, net = config
     lex = quick(sim[:, :, 0], tuples)
-    return decide(net, sim, tuples, head[2].options, lex, params)
+    if not isinstance(params, dict):
+        return decide(net, sim, tuples, head[2].options, lex, params)
+    options = head[2].options
+    a, b, c, p, gap, tried, changed = decide(net, sim, tuples, options, lex, params["base"])
+    x = field_evidence(sim, options[tuples.argmax(1)], options[p.argmax(1)], a)
+    gap = torch.maximum(gap, field_risk(x, params["fields"]).amax(1))
+    return a, b, c, p, gap, tried, changed
 
 
 @torch.no_grad()

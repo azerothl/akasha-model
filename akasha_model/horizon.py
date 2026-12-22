@@ -30,6 +30,7 @@ class Direct(nn.Module):
         self.position = nn.Parameter(torch.randn(8, 96) * 0.1)
         self.read = nn.Sequential(nn.Linear(58, 96), nn.GELU(), nn.Linear(96, 10))
         self.policy = nn.Linear(17, 10)
+        self.register_buffer("horizons", torch.tensor([0, 1, 3, 7]), persistent=False)
 
     def forward(self, h, actions, pieces):
         x = torch.cat(
@@ -47,4 +48,4 @@ class Direct(nn.Module):
         base = (h / 10)[:, None].expand(-1, 8, -1)
         value, gate = (self.encode(torch.cat((code, base), 2)) + self.position).chunk(2, -1)
         state = (gate.sigmoid() * value.tanh()).cumsum(1)
-        return h[:, None] + self.read(torch.cat((state, base), 2)[:, [0, 1, 3, 7]])
+        return h[:, None] + self.read(torch.cat((state, base), 2).index_select(1, self.horizons))

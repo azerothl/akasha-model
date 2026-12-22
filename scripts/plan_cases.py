@@ -27,10 +27,11 @@ from akasha_model.hybrid_bench import predict
 from akasha_model.latent_joint import evidence
 
 
-def cases(domains, seed, n, shift=False):
+def cases(domains, seed, n, shift=False, host=None):
     rng = random.Random(seed)
     rows = []
     outcomes = []
+    records = []
     for name in domains:
         for v, p, b in itertools.product((0, 1), repeat=3):
             initial = (v, p, b, 0, 0, 0)
@@ -62,10 +63,13 @@ def cases(domains, seed, n, shift=False):
                 ):
                     item.update(id=key, instructions="Classify " + key)
                 rows.append(r)
+                records.append(initial[:3])
                 outcomes.append(future)
     order = list(range(len(rows)))
     rng.shuffle(order)
     selected = [rows[i] for i in order]
+    if host is not None:
+        host.extend(records[i] for i in order)
     return (
         selected,
         torch.tensor([outcomes[i] for i in order], device="cuda").float(),
@@ -139,6 +143,8 @@ def main():
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
+            if transfer:
+                torch.save(model.state_dict(), OUT / f"case-{seed}.pt")
             with torch.no_grad():
                 logits, policy = model(
                     torch.cat((tid, alt)).repeat_interleave(16, 0),
