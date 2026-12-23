@@ -39,12 +39,16 @@ class Native(nn.Module):
         )
 
     def forward(self, name, ids, options, meta, h):
+        return self.alternatives(name, ids, options, meta, (h,))[0]
+
+    def alternatives(self, name, ids, options, meta, horizons):
         t = self.index[name]
         prior = self.bias[t]
         reader = self.reader[t] if self.reader is not None else None
-        scores = self.model.decide(t, ids, options, prior, reader, horizon=h)
+        scores = self.model.decide_many(t, ids, options, prior, reader, horizons=horizons)
         evidence = self.local[t](meta).reshape(-1, 5, 5)
-        return scores + evidence[:, torch.arange(5, device=ids.device), options].sum(2)
+        local = evidence[:, torch.arange(5, device=ids.device), options].sum(2)
+        return tuple(s + local for s in scores)
 
 
 @torch.no_grad()

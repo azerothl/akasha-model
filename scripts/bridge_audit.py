@@ -57,8 +57,8 @@ def depth_control(svc, items, y, seed, baseline):
         )
 
 
-def risk_groups(seed, svc, items, parts, fitted, base):
-    risk, _, _ = svc.run(items["risk"], ARMS, live=True, fitted=fitted)
+def risk_groups(seed, svc, items, parts, fitted, base, *, arms=ARMS):
+    risk, _, _ = svc.run(items["risk"], arms, live=True, fitted=fitted)
     for split, pred in (("risk", risk), ("test", base)):
         y, domain = labels(parts[split], svc.ds)
         for k, raw in pred.items():

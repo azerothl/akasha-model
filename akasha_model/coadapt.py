@@ -56,19 +56,26 @@ class CoAdapt(Flow):
         return F.normalize(first + 0.5 * self.transition(second, first), dim=-1)
 
     def decide(self, task, ids, options, bias, reader=None, *, horizon=3):
+        return self.decide_many(task, ids, options, bias, reader, horizons=(horizon,))[0]
+
+    def decide_many(self, task, ids, options, bias, reader=None, *, horizons):
+        """Share the observed context and prior across counterfactual forecast depths."""
         t, prior = task, bias
         x = self.net.encoder(ids)
         if self.adapters is not None:
             x = self.adapters[t](x)
-        future = self.forecast(x, horizon)
         if self.large:
             if reader is None:
                 raise ValueError("the large model needs the frozen workflow reader")
             prior = reader(torch.cat((x.mean(1), x[:, 2] - x[:, 0]), 1), prior)
-        logits, _ = self.net.head(t, x, future, prior, options, False)
-        if self.large:
-            logits = self.specialist(t, x, future, logits, options)[0]
-        return logits
+        outputs = []
+        for horizon in horizons:
+            future = self.forecast(x, horizon)
+            logits, _ = self.net.head(t, x, future, prior, options, False)
+            if self.large:
+                logits = self.specialist(t, x, future, logits, options)[0]
+            outputs.append(logits)
+        return tuple(outputs)
 
 
 def field_loss(scores, options, y):

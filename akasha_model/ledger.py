@@ -121,12 +121,12 @@ def features(context):
     return x + [0.0] * (WIDTH - len(x))
 
 
-def learn(rows, options, extra=()):
+def learn(rows, options, extra=(), *, design=features):
     """Regularized field likelihood with a small auxiliary weight for simulated histories."""
     import torch
 
     data = [*rows, *extra]
-    x = torch.tensor([features(r["context"]) for r in data], dtype=torch.float64)
+    x = torch.tensor([design(r["context"]) for r in data], dtype=torch.float64)
     weights = torch.ones(len(data), dtype=torch.float64)
     weights[len(rows) :] = 0.15
     with torch.enable_grad():

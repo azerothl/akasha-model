@@ -83,3 +83,57 @@ class Language:
             clues[:5] = (1 - self.topic_weight) * clues[:5] + self.topic_weight * topic
             x[start : start + len(GROUPS)] = clues.tolist()
         return selected, x
+
+
+PT_CLUES = {
+    "conta": "account",
+    "senha": "password",
+    "acesso": "access",
+    "pagamento": "payment",
+    "fatura": "invoice",
+    "cobrança": "charge",
+    "entrega": "delivery",
+    "encomenda": "parcel",
+    "reembolso": "refund",
+    "devolução": "return",
+    "erro": "error",
+    "falha": "failure",
+    "amanhã": "tomorrow",
+    "hoje": "today",
+    "obrigado": "thanks",
+    "cancelar": "cancel",
+    "gerente": "manager",
+    "imediatamente": "immediately",
+    "novamente": "again",
+}
+PT_WORDS = re.compile(r"\b(?:" + "|".join(PT_CLUES) + r")\b", re.I)
+
+
+@dataclass
+class Anchored:
+    """Combine the learned clues with high-precision lexical matches, after role resolution."""
+
+    language: Language
+
+    def __call__(self, row, ranker):
+        from .dialogue import LEXICON, normalize
+
+        selected, x = self.language(row, ranker)
+        lang = row.get("locale")
+        if row["workflow"] != SUPPORT or lang not in (*LEXICON, "pt"):
+            return selected, x
+
+        def lexical(m):
+            if lang == "pt":
+                return dict(
+                    m, text=PT_WORDS.sub(lambda v: PT_CLUES[v.group().casefold()], m["text"])
+                )
+            return normalize(dict(m, lang=lang))
+
+        thread = [lexical(m) for m in selected["context"]["thread"]]
+        hints = facts(dict(selected, context=dict(selected["context"], thread=thread)))
+        for start in (1, 1 + len(GROUPS) + 3):
+            for i in range(start, start + len(GROUPS)):
+                if hints[i]:
+                    x[i] = 1.0
+        return selected, x
