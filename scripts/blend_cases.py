@@ -13,10 +13,10 @@ else:
     from stream_data import pairs_at
 
 
-def loan(events):
-    if len(events) < 4:
+def loan(events, *, at=None):
+    if not events or (at is None and len(events) < 4) or (at is not None and at < events[0][0]):
         return None
-    now = events[3][0]
+    now = events[3][0] if at is None else at
     split = next(
         (i for i in range(4) if CUTS[i] <= events[0][0] and now + 7 * DAY < CUTS[i + 1]), None
     )

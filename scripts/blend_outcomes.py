@@ -20,7 +20,7 @@ from stream_transfer import travel_cuts
 from torch.nn import functional as F
 
 from akasha_model.history_fusion import trigrams
-from akasha_model.risk_bound import certificate
+from akasha_model.risk_bound import certificate, upper
 
 DEPTHS = ("history", "latent", "feedback", "adaptive")
 # Four processes and two additional transfer probes, two frozen encoders, three seeds.
@@ -100,7 +100,7 @@ def train(name, inputs, inverse, parts, truth):
 
 
 @torch.no_grad()
-def evaluate(logits, truth, parts, options, **info):
+def evaluate(logits, truth, parts, options, *, family=FAMILY, **info):
     """Report risk and calibration on fresh splits. No model selection by test outcome."""
     assert torch.isfinite(logits).all()
     _, cal, risk, test = parts
@@ -114,7 +114,7 @@ def evaluate(logits, truth, parts, options, **info):
         score[risk].cpu().numpy(),
         wrong[risk].cpu().numpy(),
         (0.50, 0.75, 0.90, 0.95, 0.975, 0.99),
-        alpha=0.05 / FAMILY,
+        alpha=0.05 / family,
     )
     take = score[test] >= cut
     correct = options[pred[test]] == options[truth[test]]
@@ -137,7 +137,11 @@ def evaluate(logits, truth, parts, options, **info):
                 cut=cut,
                 best=min(v[-1] for v in bounds),
                 accepted=int(take.sum()),
+                accepted_nonzero=int((take & (truth[test] != 0)).sum()),
+                predicted_nonzero=int((take & (pred[test] != 0)).sum()),
+                nonzero=int((truth[test] != 0).sum()),
                 errors=int((take & wrong[test]).sum()),
+                later_bound=upper(int((take & wrong[test]).sum()), int(take.sum()), 0.05),
             )
         ),
         flush=True,

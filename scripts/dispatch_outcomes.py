@@ -7,11 +7,11 @@ DAY = 86400
 WINDOW = 14 * DAY
 
 
-def example(events, cuts):
+def example(events, cuts, *, at=None):
     """Split before inspecting the future. Include all ties in the observed prefix."""
-    if len(events) < 3:
+    if not events or (at is None and len(events) < 3) or (at is not None and at < events[0][0]):
         return None
-    now = events[2][0]
+    now = events[2][0] if at is None else at
     split = next(
         (
             i

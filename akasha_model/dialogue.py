@@ -104,6 +104,9 @@ class Dialogue:
                 previous = j
         return cls(speaker, np.log(start / start.sum()), np.log(step / step.sum(1, keepdims=True)))
 
+    def transition(self, previous, current):
+        return self.step
+
     def resolve(self, messages):
         if not messages:
             return []
@@ -121,7 +124,7 @@ class Dialogue:
         back = []
         for i, msg in enumerate(msgs):
             if i:
-                edges = score[:, None] + self.step
+                edges = score[:, None] + self.transition(msgs[i - 1], msg)
                 back.append(edges.argmax(0))
                 score = edges.max(0)
             role = msg.get("role")

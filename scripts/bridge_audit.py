@@ -57,14 +57,14 @@ def depth_control(svc, items, y, seed, baseline):
         )
 
 
-def risk_groups(seed, svc, items, parts, fitted, base, *, arms=ARMS):
+def risk_groups(seed, svc, items, parts, fitted, base, *, arms=ARMS, adjusted=NEW):
     risk, _, _ = svc.run(items["risk"], arms, live=True, fitted=fitted)
     for split, pred in (("risk", risk), ("test", base)):
         y, domain = labels(parts[split], svc.ds)
         for k, raw in pred.items():
             score = raw[:, -7]
             correct = raw[:, :5] == y
-            if k in NEW:
+            if k in adjusted:
                 model = fitted[k][0]
                 unadjusted = PatternRisk(model.field, model.joint).predict(
                     raw[:, 5], raw[:, 6:11], domain
