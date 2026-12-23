@@ -8,9 +8,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if __package__:
-    from .cascade_data import CUTS, DIGEST
+    from .cascade_data import CUTS, DIGEST, xes_timestamp
 else:
-    from cascade_data import CUTS, DIGEST
+    from cascade_data import CUTS, DIGEST, xes_timestamp
 
 ROOT = Path("runs/stream")
 FILES = {
@@ -48,13 +48,9 @@ def archive(path, digest, include_states=False):
                 }
                 if include_states:
                     activity = d["concept:name"] + " " + d["lifecycle:transition"]
-                    events.append(
-                        (datetime.fromisoformat(d["time:timestamp"]).timestamp(), activity)
-                    )
+                    events.append((xes_timestamp(d["time:timestamp"]), activity))
                 elif d.get("lifecycle:transition", "complete").lower() == "complete":
-                    events.append(
-                        (datetime.fromisoformat(d["time:timestamp"]).timestamp(), d["concept:name"])
-                    )
+                    events.append((xes_timestamp(d["time:timestamp"]), d["concept:name"]))
             node.clear()
             if events:
                 yield sorted(events, key=lambda e: e[0])

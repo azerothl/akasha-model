@@ -127,6 +127,17 @@ def test_role_fit_learns_from_hashed_bags():
     assert sp.confidence(indices("staff")) < 0.5 < sp.confidence(indices("customer"))
 
 
+def test_xes_utc_and_explicit_offsets_refer_to_the_same_instant():
+    from scripts.cascade_data import xes_timestamp
+
+    utc = xes_timestamp("2017-01-01T00:00:00.125Z")
+    assert utc == 1483228800.125
+    assert utc == xes_timestamp("2017-01-01T02:00:00.125+02:00")
+    assert utc == xes_timestamp("2016-12-31T19:00:00.125-05:00")
+    with pytest.raises(ValueError):
+        xes_timestamp("invalidZ")
+
+
 def test_ambiguous_role_history_strips_labels_and_future_events(tmp_path):
     import gzip
     import hashlib

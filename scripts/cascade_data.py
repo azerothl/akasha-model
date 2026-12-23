@@ -15,6 +15,13 @@ HORIZON = 48 * 3600
 END = "<none>"
 
 
+def xes_timestamp(value):
+    """Python 3.10 requires an explicit UTC offset for the XES suffix Z."""
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    return datetime.fromisoformat(value).timestamp()
+
+
 def traces(path):
     if hashlib.sha256(path.read_bytes()).hexdigest() != DIGEST:
         raise ValueError("use the original compressed 4TU BPI Challenge 2012 file, version 1")
@@ -25,12 +32,7 @@ def traces(path):
                 for event in node.findall("{*}event"):
                     d = {v.get("key"): v.get("value") for v in event}
                     if d["lifecycle:transition"].lower() == "complete":
-                        events.append(
-                            (
-                                datetime.fromisoformat(d["time:timestamp"]).timestamp(),
-                                d["concept:name"],
-                            )
-                        )
+                        events.append((xes_timestamp(d["time:timestamp"]), d["concept:name"]))
                 yield events
                 node.clear()
 

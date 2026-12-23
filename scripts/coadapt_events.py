@@ -6,8 +6,12 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
-from datetime import datetime
 from itertools import groupby
+
+if __package__:
+    from .cascade_data import xes_timestamp
+else:
+    from cascade_data import xes_timestamp
 
 
 def cases(path, digest):
@@ -31,7 +35,7 @@ def cases(path, digest):
                 name = re.split(r"\s+by\s+", props["concept:name"], maxsplit=1, flags=re.I)[
                     0
                 ].casefold()
-                ts = datetime.fromisoformat(props["time:timestamp"]).timestamp()
+                ts = xes_timestamp(props["time:timestamp"])
                 events.append((ts, name, role))
             node.clear()
             if events:
