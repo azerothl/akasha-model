@@ -77,7 +77,7 @@ def choose(pred, x, y, n):
 
 
 @torch.no_grad()
-def main(folder):
+def main(folder, *, factory=None):
     ds = decoders(partitions(folder)["train"])
     _, _, _, bank, targets = next(domains())
     cal, test = cohorts()
@@ -88,7 +88,9 @@ def main(folder):
     valid = y[n:] != -1
     for seed in SEEDS:
         for base in ("small", "large"):
-            model = Candidate(seed, base + "_map", ds).model
+            model = (
+                Candidate(seed, base + "_map", ds) if factory is None else factory(seed, base, ds)
+            ).model
             enc = model.net.encoder
             pred, features = paths(model, enc(ids)[x], bank, enc(grams))
             adaptive, mask, pick = choose(pred, features, y, n)
