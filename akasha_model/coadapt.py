@@ -39,12 +39,28 @@ class CoAdapt(Flow):
             nn.ModuleList(WorkflowAdapter() for _ in range(tasks)) if specialize else None
         )
 
-    def decide(self, task, ids, options, bias, reader=None):
+    def forecast(self, x, horizon):
+        """Pool only the requested prefix, avoiding later projections and transitions."""
+        if horizon == 3:
+            return self(x)
+        if horizon == 0:
+            return torch.zeros_like(x[..., 0, :])
+        if horizon == 1:
+            return self.net.first(x)
+        if horizon != 2:
+            raise ValueError("forecast horizon must be 0, 1, 2 or 3")
+        layers = self.net.first.project
+        shared = layers[2](layers[1](layers[0](x.flatten(-2))))
+        first = F.normalize(layers[3](shared), dim=-1)
+        second = F.normalize(F.linear(shared, self.tail.weight[:384], self.tail.bias[:384]), dim=-1)
+        return F.normalize(first + 0.5 * self.transition(second, first), dim=-1)
+
+    def decide(self, task, ids, options, bias, reader=None, *, horizon=3):
         t, prior = task, bias
         x = self.net.encoder(ids)
         if self.adapters is not None:
             x = self.adapters[t](x)
-        future = self(x)
+        future = self.forecast(x, horizon)
         if self.large:
             if reader is None:
                 raise ValueError("the large model needs the frozen workflow reader")

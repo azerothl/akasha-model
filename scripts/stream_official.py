@@ -209,6 +209,8 @@ class Serve:
                 if name in preparers:
                     # An early selector may need to rebuild both input paths.
                     b = preparers[name](self, name, row, b, live)
+                    if isinstance(b, tuple):
+                        a, b = b  # A single graph selected before dispatch
                     if not live:
                         start = perf_counter()
                 elif live and a != "v0":
