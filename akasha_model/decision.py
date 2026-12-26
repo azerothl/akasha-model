@@ -63,6 +63,10 @@ class TinyEncoder(nn.Module):
 
     def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
         positions = torch.arange(input_ids.shape[1], device=input_ids.device)
+        if getattr(self, "local_options", False):
+            from .robust import local_positions
+
+            positions = local_positions(input_ids)
         hidden = self.token(input_ids) + self.position(positions.clamp_max(self.max_len - 1))
         padding = ~attention_mask.bool()
         if self.activation_checkpointing and self.training:
@@ -124,6 +128,14 @@ class DecisionModel(nn.Module):
         marker_pos: torch.Tensor, marker_mask: torch.Tensor, qtype: torch.Tensor,
         option_ends: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        markers = self.option_features(input_ids, attention_mask, marker_pos, marker_mask, qtype, option_ends)
+        return self.score_features(markers, marker_mask, qtype)
+
+    def option_features(
+        self, input_ids: torch.Tensor, attention_mask: torch.Tensor,
+        marker_pos: torch.Tensor, marker_mask: torch.Tensor, qtype: torch.Tensor,
+        option_ends: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         hidden = self.encoder(
             input_ids=input_ids, attention_mask=attention_mask,
         ).last_hidden_state
@@ -146,6 +158,9 @@ class DecisionModel(nn.Module):
             sums = prefix.gather(1, end_index) - prefix.gather(1, index)
             lengths = (option_ends - marker_pos).clamp_min(1)[:, :, None]
             markers = (sums / lengths).to(hidden.dtype)
+        return markers
+
+    def score_features(self, markers, marker_mask, qtype):
         logits = self.scorer(markers).squeeze(-1).float()
         if not self.training:
             # Calibration is post-hoc: temperatures divide logits per question

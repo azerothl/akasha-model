@@ -158,7 +158,7 @@ def material(board: chess.Board, colour: bool) -> int:
 
 
 def evaluate(model, games: int = 50, device="mps", quick: bool = False, sample: bool = False,
-             seed: int = 0, log=None) -> dict:
+             seed: int = 0, log=None, *, measure_cpl: bool = False) -> dict:
     device = torch.device(device)
     opponents = ("random", "sf0") if quick else ("random", "sf0", "sf3")
     rng, np_rng = random.Random(seed), np.random.default_rng(seed)
@@ -206,7 +206,7 @@ def evaluate(model, games: int = 50, device="mps", quick: bool = False, sample: 
                           f"{time.perf_counter() - started:.0f}s", file=sys.stderr, flush=True)
         result = {"mode": "quick" if quick else "full", "sample": sample,
                   "ms_per_key": 1000 * forward_seconds / max(1, forward_keys)}
-        analysis = None if quick else Pool()
+        analysis = None if quick and not measure_cpl else Pool()
         try:
             for name in opponents:
                 played = [g for g in finished if g.opponent == name]

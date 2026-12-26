@@ -126,6 +126,9 @@ jobs:
           .venv/bin/python examples/usage/visual_demo.py --out examples/usage/out/demo.html
           test -s examples/usage/out/demo.html
 
+      - name: Sudoku smoke test
+        run: .venv/bin/python -m pytest -q examples/sudoku/test_smoke.py
+
       - name: Tetris realtime demo (Path A)
         run: |
           PYTHONPATH=examples/tetris .venv/bin/pytest -q examples/tetris/test_smoke.py

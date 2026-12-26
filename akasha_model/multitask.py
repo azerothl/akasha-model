@@ -348,11 +348,19 @@ class MultiQuestionTinyScorer(nn.Module):
         self, batch: dict[str, dict[str, torch.Tensor]],
         encoded: tuple[torch.Tensor, torch.Tensor | None],
     ) -> dict[str, torch.Tensor]:
-        outputs: dict[str, torch.Tensor] = {}
         context, histogram = encoded
+        bases = {kind: self._base(context, batch[kind])
+                 for kind in ("choice", "score", "noul") if kind in batch}
+        return self.score_bases(batch, bases, histogram)
+
+    def score_bases(
+        self, batch: dict[str, dict[str, torch.Tensor]],
+        bases: dict[str, torch.Tensor], histogram: torch.Tensor | None,
+    ) -> dict[str, torch.Tensor]:
+        outputs: dict[str, torch.Tensor] = {}
         if "choice" in batch:
             data = batch["choice"]
-            base = self._base(context, data)
+            base = bases["choice"]
             option_shape = data["option_ids"].shape
             options = self._pool(
                 data["option_ids"].reshape(-1, option_shape[-1]),
@@ -373,7 +381,7 @@ class MultiQuestionTinyScorer(nn.Module):
             outputs["choice"] = logits.masked_fill(~data["option_mask"], -1e4)
         if "score" in batch:
             data = batch["score"]
-            base = self._base(context, data)
+            base = bases["score"]
             level_tokens = self.embedding(data["level_ids"])
             level_weights = data["level_token_mask"].unsqueeze(-1).to(level_tokens.dtype)
             levels = (level_tokens * level_weights).sum(2) / level_weights.sum(2).clamp_min(1)
@@ -385,7 +393,7 @@ class MultiQuestionTinyScorer(nn.Module):
             )
         if "noul" in batch:
             outputs["noul"] = self.noul_head(
-                self._base(context, batch["noul"])
+                bases["noul"]
             ).squeeze(-1)
         return outputs
 
