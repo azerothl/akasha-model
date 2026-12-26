@@ -1,5 +1,9 @@
 # Paired hybrid decision results
 
+**Historical GPU study.** The V5 rows below precede the mixed-option entropy
+normalization and offline deadline correction. See the [corrected CPU replay](hybrid-entropy-replay.md)
+for the recalibrated V5 results and the unchanged no-go verdict.
+
 **Keep the single-pass default.** No variant passes all the [predeclared
 criteria](hybrid-protocol.md). The strongest exact tuple result came from
 the continuous control. The discrete RVQ generator did not establish an

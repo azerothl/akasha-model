@@ -6,7 +6,7 @@ with known relationships. The [paired pilot](hybrid-results.md) and
 [transfer tests](hybrid-transfer.md) describe their limits. The fixtures
 are synthetic and cannot qualify an Akasha OS authorization policy (#104).
 
-See the [continuous GPU follow-up](continuous-results.md) for prepared inference, paired latency and transfer results.
+See the [continuous GPU follow-up](continuous-results.md) for prepared inference, paired latency and transfer results. The [corrected adaptive policy replay](hybrid-entropy-replay.md) records mixed-option entropy and the distinct offline quality and runtime latency measurements.
 
 ## Run locally
 
