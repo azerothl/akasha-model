@@ -40,8 +40,12 @@ def requests(cases, device):
     }
 
 
-def run(model, b, policy, t):
-    logits, passes, stop = adaptive(model, b, 5, policy, t, conflict)
+def run(model, b, policy, t, *, offline=False):
+    # Batched quality replay measures the policy, not one wall-clock deadline
+    # shared by hundreds of independent requests. Zero-budget refusal still
+    # applies. Real individual latency below uses the unchanged runtime clock.
+    timing = {"clock": lambda: 0.0} if offline else {}
+    logits, passes, stop = adaptive(model, b, 5, policy, t, conflict, **timing)
     return logits, passes, stop
 
 
@@ -50,7 +54,7 @@ def outputs(logits, b):
 
 
 def audit(model, cases, b, policy, t, post):
-    logits, passes, stop = run(model, b, policy, t)
+    logits, passes, stop = run(model, b, policy, t, offline=True)
     if not passes.any():
         with torch.no_grad():
             logits = model.base.score_features(
@@ -90,14 +94,17 @@ def calibrate(model, cal, device):
     t = torch.ones(2, 3, device=device)
     for i in range(2):
         # Force all rows through the requested depth, retaining exhausted logits.
-        logits, _, _ = adaptive(
+        logits, passes, _ = adaptive(
             model,
             b,
             5,
             Policy("conflict", 0, i + 1),
             t,
             lambda p: torch.ones(len(p), device=device, dtype=torch.bool),
+            clock=lambda: 0.0,
         )
+        if not (passes == i + 1).all():
+            raise FloatingPointError("calibration depth was not reached")
         t[i] = fit_temperature(logits, b)
     b = requests(select, device)
     trials = []
@@ -126,7 +133,7 @@ def calibrate(model, cal, device):
     b = requests(post, device)
     fitted = []
     for policy in selected:
-        logits, _, stopped = run(model, b, policy, t)
+        logits, _, stopped = run(model, b, policy, t, offline=True)
         accepted = ~stopped.repeat_interleave(5)
         if accepted.any():
             subset = {k: b[k][accepted] for k in ("qtype", "target")}
@@ -163,19 +170,24 @@ def main():
         b = requests(test, device)
         for policy, scale, cost in zip(policies, post, [0.0, 0.05], strict=True):
             r, hits = audit(model, test, b, policy, t, scale)
-            ms = []
+            ms, single_passes, single_stops = [], [], []
             if device == "cuda":
                 torch.cuda.reset_peak_memory_stats()
             for c in test[:69]:
                 start = perf_counter()
                 single = batch([c], device, 1)
-                logits, _, stop = run(model, single, policy, t)
+                logits, count, stop = run(model, single, policy, t)
                 p = outputs(logits / scale[single["qtype"]][:, None], single)
                 if not stop.item():
                     assess(c, p[0])
                 ms.append(1000 * (perf_counter() - start))
+                single_passes.append(int(count.item()))
+                single_stops.append(bool(stop.item()))
             r.update(
                 ms=np.percentile(ms[5:], [50, 95]).tolist(),
+                single_passes=float(np.mean(single_passes[5:])),
+                single_abstained=sum(single_stops[5:]),
+                single_requests=len(single_stops[5:]),
                 parameters=sum(x.numel() for x in model.parameters()),
                 model_bytes=sum(x.numel() * x.element_size() for x in model.state_dict().values()),
                 peak_bytes=torch.cuda.max_memory_allocated() if device == "cuda" else None,

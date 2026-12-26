@@ -21,3 +21,29 @@ def test_oracle_and_views():
     wrong = assess(c, p[0])
     assert wrong["conflict"] and wrong["false_ready"]
     assert not assess(next(x for x in cases if x.veto), p[0])["ready"]
+
+
+def test_adaptive_bench_separates_batch_quality_from_request_deadline(monkeypatch):
+    from akasha_model import hybrid_policy_bench as bench
+    from akasha_model.hybrid_adaptive import Policy, adaptive
+    from akasha_model.hybrid_bench import Hybrid, tiny
+
+    model = Hybrid(tiny(), "v2", 2).eval()
+    b = bench.requests([dossier(3)], "cpu")
+    t = torch.ones(2, 3)
+
+    def elapsed(*args, **kwargs):
+        if "clock" not in kwargs:
+            # Simulate the deadline expiring before evaluation begins.
+            ticks = iter([0.0, 2.0])
+            kwargs["clock"] = lambda: next(ticks)
+        return adaptive(*args, **kwargs)
+
+    monkeypatch.setattr(bench, "adaptive", elapsed)
+    policy = Policy("margin", 1)
+    _, passes, stop = bench.run(model, b, policy, t)
+    assert (passes == 0).all() and stop.all()
+    _, passes, stop = bench.run(model, b, policy, t, offline=True)
+    assert (passes == 1).all() and not stop.any()
+    _, passes, stop = bench.run(model, b, Policy("margin", 1, milliseconds=0), t, offline=True)
+    assert (passes == 0).all() and stop.all()
