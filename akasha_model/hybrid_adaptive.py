@@ -25,10 +25,16 @@ class Policy:
             raise ValueError("invalid budget")
 
 
-def uncertainty(p, conflict, signal):
+def uncertainty(p, conflict, signal, option_counts=None):
+    """Normalize each field by its valid options, not the padded batch width."""
     top = p.topk(2, -1).values
     margin = 1 - (top[:, :, 0] - top[:, :, 1]).amin(1)
-    entropy = (-(p * p.clamp_min(1e-12).log()).sum(-1)).amax(1) / math.log(p.size(-1))
+    entropy = -(p * p.clamp_min(1e-12).log()).sum(-1)
+    if option_counts is None:
+        entropy = entropy / math.log(p.size(-1))
+    else:
+        entropy = entropy / option_counts.to(p.dtype).clamp_min(2).log()
+    entropy = entropy.amax(1)
     return {
         "margin": margin,
         "entropy": entropy,
@@ -92,7 +98,8 @@ def adaptive(model, b, fields, policy, temperatures, conflicts, clock=perf_count
         if len(history) >= 2:
             cycle = ((winner == history[-2]) & (winner != history[-1])).any(1)
         history.append(winner)
-        risk = uncertainty(p, conflicts(p), policy.signal)
+        option_counts = local["marker_mask"].sum(-1).view(len(active), fields)
+        risk = uncertainty(p, conflicts(p), policy.signal, option_counts)
         done = (risk <= policy.threshold) & finite & ~cycle
         if device.type == "cuda":
             torch.cuda.synchronize(device)

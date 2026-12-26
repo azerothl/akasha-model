@@ -42,3 +42,40 @@ def test_typed_api(variant, tmp_path):
             conflicts=lambda p: torch.zeros(1),
         )
         assert out.abstained and not out.answers
+
+
+@pytest.mark.parametrize("layout", ["binary", "mixed", "permuted"])
+@pytest.mark.parametrize("certain", [False, True])
+def test_adaptive_entropy_respects_each_questions_option_count(tmp_path, layout, certain):
+    path = tmp_path / "v2.pt"
+    save_hybrid(Hybrid(tiny(), "v2", 2), path)
+    scorer = HybridScorer(path)
+    binary = dict(id="uncertain", type="noul", instructions="yes or no")
+    wide = dict(id="tool", type="choice", instructions="pick", options=list("ABCDE"))
+    questions = {
+        "binary": [binary], "mixed": [wide, binary], "permuted": [binary, wide],
+    }[layout]
+    request = decision_request_from_dict({"context": "offline fixture", "questions": questions})
+    binary_index = questions.index(binary)
+
+    def logits(module, inputs, out):
+        result = torch.full_like(out, -100.0)
+        result[:, 0, 0] = 100.0
+        if not certain:
+            result[binary_index, :2, 0] = 0.0
+        return result
+
+    hook = scorer.model.base.scorer.register_forward_hook(logits)
+    try:
+        result = scorer.predict(
+            request, groups=[[q["id"] for q in questions]],
+            policy=Policy("entropy", 0.5, 2, 100000),
+            temperatures=torch.ones(2, 3), post=torch.ones(3),
+            conflicts=lambda p: torch.zeros(len(p), device=p.device),
+        )
+    finally:
+        hook.remove()
+    if certain:
+        assert result.passes == 1 and not result.abstained and result.answers
+    else:
+        assert result.passes == 2 and result.abstained and not result.answers
