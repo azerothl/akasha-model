@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from akasha_model.hybrid_bench import paired
+from akasha_model.hybrid_bench import family_scores, paired, pilot_cases, pilot_metadata
 
 
 def variants():
@@ -17,6 +17,7 @@ def variants():
     for name in ("v2", "untied"):
         for depth in (2, 4):
             yield f"{name}-{depth}", name, ["--depth", str(depth)]
+    yield "v2-matched", "v2", ["--depth", "2", "--coherence", ".1"]
     for name in ("v3", "v4"):
         for suffix, extra in (("full", []), ("ce", ["--ce"]), ("no-level", ["--levels", "0"])):
             yield f"{name}-{suffix}", name, ["--coherence", ".1", *extra]
@@ -27,8 +28,16 @@ def variants():
 
 
 def results(folder):
+    test = pilot_cases()[-1]
+    metadata = None
     for name, _, _ in variants():
         rows = [json.loads(line) for line in (folder / (name + ".jsonl")).read_text().splitlines()]
+        if metadata is None:
+            if not rows or "device" not in rows[0]:
+                raise ValueError("missing split metadata, rerun the pilot")
+            metadata = pilot_metadata(rows[0]["device"], 160)
+        if any(row.get(k) != v for row in rows for k, v in metadata.items()):
+            raise ValueError(f"{name} incompatible splits, device, budget or case order")
         for cost in [0.0, 0.05] if name.startswith("v5") else [None]:
             samples = [r for r in rows if r.get("cost") == cost]
             if [r["seed"] for r in samples] != [17, 29, 41]:
@@ -52,6 +61,7 @@ def results(folder):
             hits = np.mean([s["hits"] for s in samples], axis=0)
             if hits.shape != (128,) or not np.isclose(hits.mean(), mean["exact"]):
                 raise ValueError("invalid paired group scores")
+            hits = family_scores(test, hits)
             if name == "v0":
                 base, ref = hits, mean
             delta, low, high = paired(hits - base)

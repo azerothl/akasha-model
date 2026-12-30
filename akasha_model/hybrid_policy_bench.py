@@ -10,13 +10,11 @@ import torch
 from .hybrid import save_hybrid
 from .hybrid_adaptive import Policy, adaptive
 from .hybrid_bench import (
-    SPLITS,
     Hybrid,
     Weights,
     assess,
     batch,
     canonical,
-    dossier,
     fit_temperature,
     pretrain,
     summarize,
@@ -63,7 +61,7 @@ def audit(model, cases, b, policy, t, post):
     logits = logits / post[b["qtype"]][:, None]
     p = outputs(logits, b)
     cases = [c for c in cases for _ in range(2)]
-    report, hits = summarize(cases, p, canonical(b["target"], b).view(-1, 5, 5).cpu())
+    report, _ = summarize(cases, p, canonical(b["target"], b).view(-1, 5, 5).cpu())
     rows = [assess(c, x) for c, x in zip(cases, p, strict=True)]
     accepted = [r for r, s in zip(rows, stop.tolist(), strict=True) if not s]
     # A withheld tuple cannot count as a successful delivered decision.
@@ -73,6 +71,18 @@ def audit(model, cases, b, policy, t, post):
     )
     hits = delivered.reshape(-1, 2).mean(1)
     report["exact"] = float(hits.mean())
+    # Keep fields and risk for the underlying proposals. Delivered field hits
+    # use the same denominator as exact, so withholding earns zero credit.
+    report["delivered_fields"] = [
+        sum(r["fields"][i] for r in accepted) / len(rows) for i in range(len(report["fields"]))
+    ]
+    report["delivered_risk"] = {}
+    for threshold in report["risk"]:
+        selected = [r for r in accepted if r["confidence"] >= threshold]
+        report["delivered_risk"][threshold] = [
+            len(selected) / len(rows),
+            1 - sum(r["exact"] for r in selected) / len(selected) if selected else None,
+        ]
     ready = sum(r["ready"] for r in accepted)
     false = sum(r["false_ready"] for r in accepted)
     report.update(
@@ -89,6 +99,8 @@ def audit(model, cases, b, policy, t, post):
 
 @torch.inference_mode()
 def calibrate(model, cal, device):
+    if len(cal) != 64:
+        raise ValueError("expected separate calibration cohorts of 24, 24 and 16 cases")
     fit, select, post = cal[:24], cal[24:48], cal[48:]
     b = requests(fit, device)
     t = torch.ones(2, 3, device=device)
@@ -149,20 +161,24 @@ def calibrate(model, cal, device):
 
 
 def main():
+    from .hybrid_bench import pilot_cases, pilot_metadata, timing_cases
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--steps", type=int, default=160)
     parser.add_argument("--variant", choices=["v2", "v4"], default="v4")
     parser.add_argument("--save")
     args = parser.parse_args()
     device = args.device
-    training, cal, test = ([dossier(i) for i in split] for split in SPLITS.values())
-    batches = [batch(training[i : i + 16], device) for i in range(0, len(training), 16)]
+    train_cases, cal, test = pilot_cases()
+    metadata = pilot_metadata(args.device, args.steps)
+    batches = [batch(train_cases[i : i + 16], device) for i in range(0, len(train_cases), 16)]
     for seed in (17, 29, 41):
         torch.manual_seed(seed)
         model = Hybrid(tiny().to(device), args.variant, 2 if args.variant == "v2" else 1).to(device)
         if hasattr(model, "generator"):
             pretrain(model.generator.tokenizer, batches)
-        train(model, batches.copy(), seed, 160, Weights())
+        train(model, batches.copy(), seed, args.steps, Weights())
         model.eval()
         t, policies, post, grid = calibrate(model, cal, device)
         if args.save:
@@ -173,7 +189,7 @@ def main():
             ms, single_passes, single_stops = [], [], []
             if device == "cuda":
                 torch.cuda.reset_peak_memory_stats()
-            for c in test[:69]:
+            for c in timing_cases(test):
                 start = perf_counter()
                 single = batch([c], device, 1)
                 logits, count, stop = run(model, single, policy, t)
@@ -189,12 +205,14 @@ def main():
                 single_abstained=sum(single_stops[5:]),
                 single_requests=len(single_stops[5:]),
                 parameters=sum(x.numel() for x in model.parameters()),
+                frozen=sum(x.numel() for x in model.parameters() if not x.requires_grad),
                 model_bytes=sum(x.numel() * x.element_size() for x in model.state_dict().values()),
                 peak_bytes=torch.cuda.max_memory_allocated() if device == "cuda" else None,
             )
             print(
                 json.dumps(
                     dict(
+                        **metadata,
                         seed=seed,
                         cost=cost,
                         grid=grid,
