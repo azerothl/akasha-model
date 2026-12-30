@@ -408,7 +408,7 @@ def main():
         for mode in ("native", "canonical"):
             scorer.canonical = mode == "canonical"
             for _ in range(3):
-                scorer.run(test[:args.batch_size])
+                scorer.run(calibration[:args.batch_size])
             if device.type == "cuda":
                 torch.cuda.reset_peak_memory_stats(device)
 

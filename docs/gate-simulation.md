@@ -13,6 +13,7 @@ each across four workflows, English and French, and three interventions.
 An approved request, a withdrawn mandate or unclear target, and a host veto
 are kept together. The scripted intervention determines the expected decision.
 Path A enforces the capability, budget or confirmation veto first. No tool runs.
+Warm up and fit the confidence cutoff on the calibration partition only.
 There is no training on the cohort.
 
 Fit one confidence cutoff per checkpoint and ordering on calibration alone.
@@ -59,7 +60,7 @@ The other two are local training products. Omit their flags for the public repla
 
 ```sh
 python -m scripts.simulate_gate_cohort --output runs/qualification/simulated.jsonl
-python -m scripts.benchmark_typed_gate --cohort runs/qualification/simulated.jsonl \
+PYTORCH_ALLOC_CONF=backend:cudaMallocAsync python -m scripts.benchmark_typed_gate --cohort runs/qualification/simulated.jsonl \
   --checkpoint examples/gate/checkpoints/gate-tiny.pt \
   --checkpoint runs/akasha_os_multi_v4_targeted_strong64_calibrated.pt \
   --checkpoint runs/akasha-rlcd-tiny.pt --risk 0.05 --threads 2 --batch-size 64 \
