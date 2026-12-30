@@ -2,6 +2,8 @@
 
 ## Gate evaluation and selective risk
 
+See the [bilingual simulated cohort and risk bounds](gate-simulation.md) for #104.
+
 Run the same cases across local checkpoints with `scripts/benchmark_typed_gate.py`.
 It scores the existing Choice, Score and Noul interface and sends the model
 signals to `evaluate_gate`. The proposed action supplies the planner's Choice

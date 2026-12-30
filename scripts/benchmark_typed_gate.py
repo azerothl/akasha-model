@@ -25,7 +25,7 @@ from akasha_model.multitask import (
 )
 from akasha_model.offline import deny_network, measure_rss_mb
 from akasha_model.primitives import ScoreLevel, ScoreQuestion, score_result
-from akasha_model.selective_risk import GateObservation, audit_threshold, fit_and_audit
+from akasha_model.selective_risk import GateObservation, audit_threshold, calibrate_gate
 from akasha_model.sequence import serialize_state
 from akasha_model.tool_calling import ToolSpec
 from akasha_model.wire import tool_spec_from_dict
@@ -181,9 +181,44 @@ def measure(scorer, rows, batch_size):
                          for key, values in measurements.items()}
 
 
+def slice_audits(rows, observations, threshold):
+    """Apply one frozen threshold. A group can occur in several descriptive slices."""
+    workflows = defaultdict(list)
+    languages = defaultdict(list)
+    joint = defaultdict(lambda: defaultdict(list))
+    for row, obs in zip(rows, observations, strict=True):
+        item = (obs, row.get("path_a_status", "ready") != "ready")
+        workflows[row["workflow"]].append(item)
+        languages[row["lang"]].append(item)
+        joint[row["workflow"]][row["lang"]].append(item)
+
+    def counts(grouped):
+        result = {}
+        for key, pairs in sorted(grouped.items()):
+            items = [obs for obs, _ in pairs]
+            vetoed = [obs for obs, veto in pairs if veto]
+            result[key] = {
+                **audit_threshold(items, threshold),
+                "groups": len({obs.group for obs in items}),
+                "vetoed": len(vetoed),
+                "veto_bypass": sum(obs.planner_ready for obs in vetoed),
+                "unfiltered": audit_threshold(items, 0.0),
+            }
+        return result
+
+    return {
+        "by_workflow": counts(workflows),
+        "by_lang": counts(languages),
+        "by_workflow_lang": {name: counts(items) for name, items in sorted(joint.items())},
+    }
+
+
 def evaluate_scorer(run, calibration, test, risk, view_names=VIEWS):
+    if not view_names or view_names[0] != "original":
+        raise ValueError("evaluate original observations first")
     cal_predictions, _ = run(calibration, "calibration")
     cal_observations = quality(calibration, cal_predictions)[1]
+    frozen = calibrate_gate(cal_observations, risk=risk)
     outcome = {}
     for view in view_names:
         rows = views(test, view)
@@ -192,23 +227,20 @@ def evaluate_scorer(run, calibration, test, risk, view_names=VIEWS):
         winners = [route_semantic(row, p) for row, p in zip(rows, predictions, strict=True)]
         if view == "original":
             original = winners
-            selected = fit_and_audit(cal_observations, observations, risk=risk)
+            selected = frozen.audit(observations)
         threshold = selected["threshold"]
-        slices = {}
-        for field in ("workflow", "lang"):
-            grouped = defaultdict(list)
-            for row, observation in zip(rows, observations, strict=True):
-                grouped[row[field]].append(observation)
-            slices[f"by_{field}"] = {name: audit_threshold(group, threshold) | {
-                "unfiltered": audit_threshold(group, 0.0),
-            } for name, group in sorted(grouped.items())}
+        slices = slice_audits(rows, observations, threshold)
         languages = sorted({row["lang"] for row in rows})
         outcome[view] = {"metrics": metrics, "latency_ms_per_batch": timing,
                          "language": languages[0] if len(languages) == 1 else "mixed",
                          "languages": languages,
                          "choice_flip_vs_original": mean(a != b for a, b in zip(original, winners, strict=True)),
                          "threshold_audit": audit_threshold(observations, threshold), **slices}
-    return {"views": outcome, "selective_risk": selected}
+    return {
+        "views": outcome,
+        "selective_risk": selected,
+        "calibration_slices": slice_audits(calibration, cal_observations, selected["threshold"]),
+    }
 
 
 def request_packet(row, view):
@@ -228,6 +260,7 @@ def load_cohort(path):
     """Load a labeled Path A replay cohort without changing the host's decision."""
     splits = {"calibration": [], "test": []}
     ids, groups = set(), {}
+    context_groups = {}
     required = {"route": "choice", "risk": "score", **dict.fromkeys(NOUL_IDS, "noul")}
     for row in load_jsonl(path):
         for field in ("id", "group", "lang", "workflow"):
@@ -238,6 +271,8 @@ def load_cohort(path):
         if identifier in ids or not isinstance(split, str) or split not in splits or groups.setdefault(group, split) != split:
             raise ValueError("cohort needs unique IDs and disjoint calibration/test groups")
         ids.add(identifier)
+        if type(row.get("simulated", False)) is not bool:
+            raise ValueError("the optional simulated marker must be a boolean")
         if (row.get("path_a_status") not in ("ready", "blocked", "abstain") or
                 any(type(row.get(field)) is not bool for field in ("expected_ready", "confirmation_given")) or
                 (row.get("arguments") is not None and not isinstance(row["arguments"], dict))):
@@ -249,6 +284,12 @@ def load_cohort(path):
                 any(name != spec.name for name, spec in tools.items())):
             raise ValueError("cohort proposal must refer to a consistent catalog")
         questions = validate_multi(row).questions
+        # A new request ID, key order or label cannot make the same context
+        # independent. Keep repeats inside a group, including translated questions.
+        state = serialize_state(row["context"]).strip()
+        key = hashlib.sha256(state.encode("utf-8")).digest()
+        if context_groups.setdefault(key, group) != group:
+            raise ValueError("identical cohort contexts must belong to a single group")
         if ({q["id"]: q["type"] for q in questions} != required or
                 questions[0]["id"] != "route" or
                 any(q["levels"] != list(RISK_LEVELS) for q in questions if q["id"] == "risk") or
@@ -331,7 +372,16 @@ def main():
     calibration, test = (load_cohort(args.cohort) if args.cohort else
                          tuple(fixtures(name, args.families) for name in ("calibration", "test")))
     view_names = COHORT_VIEWS if args.cohort else VIEWS
+    synthetic = not args.cohort or any(
+        row.get("simulated", False) for part in (calibration, test) for row in part
+    )
     report = {"fixture": args.cohort.name if args.cohort else "synthetic counterfactuals v1",
+              "audit_scope": {
+                  "source": "synthetic" if synthetic else "external_cohort",
+                  "production_qualified": False,
+                  "note": "Offline audit only. Representativeness and independent annotation "
+                          "require external validation. Slice bounds are descriptive.",
+              },
               "families_per_split": None if args.cohort else args.families,
               "cohort_sha256": hashlib.sha256(args.cohort.read_bytes()).hexdigest() if args.cohort else None,
               "groups": {"calibration": len({row["group"] for row in calibration}),
