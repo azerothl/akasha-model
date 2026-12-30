@@ -6,7 +6,8 @@ import pytest
 torch = pytest.importorskip("torch")
 from akasha_model.distilled import Student
 from akasha_model.hybrid import tiny
-from akasha_model.hybrid_bench import batch, canonical, dossier
+from akasha_model.hybrid_bench import batch, canonical
+from akasha_model.hybrid_bench import legacy_dossier as dossier
 from akasha_model.robust import features
 
 

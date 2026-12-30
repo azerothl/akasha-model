@@ -15,11 +15,11 @@ from akasha_model.hybrid_bench import (
     assess,
     canonical,
     collate_items,
-    dossier,
     links,
     predict,
     questions,
 )
+from akasha_model.hybrid_bench import legacy_dossier as dossier
 from akasha_model.hybrid_codes import DIM, semantic_key
 
 

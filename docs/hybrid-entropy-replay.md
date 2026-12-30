@@ -1,5 +1,9 @@
 # Mixed-option uncertainty and adaptive policy replay (#133, #135)
 
+**Historical data with scenario overlap.** After removing request IDs,
+125 of the 128 test cases also occurred in training or calibration.
+Use the [disjoint V0-V5 GPU replay](hybrid-disjoint.md) for the current comparison.
+
 **Decision: keep V0 as the default.** The hybrid pilot stays optional. This
 CPU rerun repairs the V5 measurement after two review findings; it neither
 qualifies production risk nor replaces the historical full V0–V5 GPU study.

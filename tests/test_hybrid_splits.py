@@ -107,3 +107,38 @@ def test_risk_pools_deliveries_and_treats_no_delivery_as_undefined():
     assert fields.tolist() == [1.25 / 3] * 5
     assert points == [(1.25 / 3, 0.4)] * 4
     assert delivered_summary([zero])[1] == [(0.0, None)] * 4
+
+
+def test_exact_oracle_can_be_withheld_by_the_host():
+    test = bench.pilot_cases()[-1]
+    b = bench.batch(test, "cpu")
+    targets = bench.canonical(b["target"], b).view(-1, 5, 2, 5)[:, :, 0]
+    rows = [bench.assess(c, p) for c, p in zip(test, targets, strict=True)]
+    assert sum(c.valid[0][3] for c in test) == 32
+    assert all(r["exact"] and not r["conflict"] and not r["false_ready"] for r in rows)
+    # Three read families x two files x two urgencies. The target splits
+    # probability equally between equivalent tools, below the 0.55 minimum.
+    assert sum(len(c.valid) == 2 for c in test) == 12
+    assert sum(r["ready"] for r in rows) == 20
+
+
+@pytest.mark.parametrize("variant, depth", [("v2", 2), ("v4", 1)])
+def test_forced_adaptive_and_matched_fixed_logits_agree_for_every_file_pair(variant, depth):
+    from akasha_model.hybrid_adaptive import Policy, adaptive
+    from akasha_model.hybrid_policy_bench import requests
+
+    model = bench.Hybrid(bench.tiny(), variant, depth).eval()
+    b = requests(bench.pilot_cases()[-1][::16], "cpu")
+    with torch.inference_mode():
+        fixed = model(b)
+        actual, passes, stop = adaptive(
+            model,
+            b,
+            5,
+            Policy("conflict", 0),
+            torch.ones(2, 3),
+            lambda p: torch.ones(len(p), dtype=torch.bool),
+            clock=lambda: 0.0,
+        )
+    assert stop.all() and (passes == 2).all()
+    torch.testing.assert_close(actual, fixed)

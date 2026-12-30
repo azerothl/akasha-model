@@ -120,15 +120,22 @@ def pilot_cases():
         [dossier(i) for i in SPLITS[name]] for name in ("train", "cal", "test")
     )
     owners = {}
+    action_files = {}
     states = set()
     for part, cases in enumerate((train_cases, cal[:24], cal[24:48], cal[48:], test)):
         for c in cases:
             if not c.family or owners.setdefault(c.family, part) != part:
                 raise ValueError("pilot scenario family crosses partitions")
+            action, target, _ = c.state.split(" ", 2)
+            if c.family != (action, tuple(sorted(c.files))) or target != c.files[c.valid[0][1]]:
+                raise ValueError("pilot family or target inconsistent with context")
+            for candidate in c.files:
+                if action_files.setdefault((action, candidate), part) != part:
+                    raise ValueError("pilot action and file cross partitions")
             if c.state in states or "id=" in c.state:
                 raise ValueError("duplicate or ID-bearing pilot presentation")
             states.add(c.state)
-    if len(owners) != 24 or len(states) != 320:
+    if len(owners) != 24 or len(states) != 320 or len(action_files) != 48:
         raise ValueError("incomplete pilot")
     random.Random(127).shuffle(train_cases)
     return train_cases, cal, test
