@@ -6,7 +6,8 @@ from pathlib import Path
 import torch
 
 from akasha_model.hybrid import Hybrid, save_hybrid, tiny
-from akasha_model.hybrid_bench import SPLITS, batch, dossier, fit_temperature, predict, train
+from akasha_model.hybrid_bench import SPLITS, batch, fit_temperature, predict, train
+from akasha_model.hybrid_bench import legacy_dossier as dossier
 from akasha_model.hybrid_codes import pretrain
 from akasha_model.hybrid_loss import Weights
 

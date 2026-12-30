@@ -15,7 +15,8 @@ from shared_fit import predict
 
 from akasha_model.balanced import Balanced
 from akasha_model.hybrid import tiny
-from akasha_model.hybrid_bench import SPLITS, batch, dossier, fit_temperature, train
+from akasha_model.hybrid_bench import SPLITS, batch, fit_temperature, train
+from akasha_model.hybrid_bench import legacy_dossier as dossier
 from akasha_model.hybrid_codes import pretrain
 from akasha_model.hybrid_loss import Weights
 from akasha_model.robust import features

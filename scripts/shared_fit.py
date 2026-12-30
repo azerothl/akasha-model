@@ -14,7 +14,8 @@ from route_fit import cache, prose_batch, read
 
 from akasha_model.decision import DecisionModel, TinyEncoder, collate_items
 from akasha_model.hybrid import tiny
-from akasha_model.hybrid_bench import COLLATOR, SPLITS, dossier, fit_temperature, train
+from akasha_model.hybrid_bench import COLLATOR, SPLITS, fit_temperature, train
+from akasha_model.hybrid_bench import legacy_dossier as dossier
 from akasha_model.hybrid_codes import pretrain, semantic_key
 from akasha_model.hybrid_loss import Weights
 from akasha_model.robust import features
