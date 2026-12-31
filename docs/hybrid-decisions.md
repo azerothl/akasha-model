@@ -2,7 +2,7 @@
 
 The normal DecisionScorer, existing byte and MASK checkpoints, JSONL and
 torch-free Path A stay unchanged. These experiments target groups of decisions
-with known relationships. The [paired pilot](hybrid-results.md) and
+with known relationships. The [paired pilot](hybrid-disjoint.md) and
 [transfer tests](hybrid-transfer.md) describe their limits. The fixtures
 are synthetic and cannot qualify an Akasha OS authorization policy (#104).
 
@@ -17,8 +17,8 @@ from the repository root. CPU works offline after installation.
 mkdir -p runs
 python -m akasha_model.hybrid_bench --variant v3 --coherence .1 --seeds 17 --save runs/linked
 python -m akasha_model.hybrid_policy_bench --variant v4 --save runs/adaptive > runs/policies.jsonl
-python scripts/compare_hybrid.py --device cuda
-python scripts/compare_hybrid.py --report-only
+python -m scripts.compare_hybrid --device cuda --folder runs/disjoint --details
+python -m scripts.compare_hybrid --folder runs/disjoint --report-only --details
 ```
 
 Create the runs directory before redirecting output. Replace cuda with cpu
@@ -30,7 +30,7 @@ from akasha_model.hybrid_api import HybridScorer
 from akasha_model.inference import decision_request_from_dict
 
 request = decision_request_from_dict({
-    "context": "send A access=missing urgent=0 id=500",
+    "context": "send A access=missing urgent=0",
     "questions": [
         {"id": "tool", "type": "choice", "instructions": "next",
          "options": ["read", "view", "draft", "send", "check"]},

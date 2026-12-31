@@ -1,5 +1,9 @@
 # Paired hybrid decision results
 
+**Historical data with scenario overlap.** After removing request IDs,
+125 of the 128 test cases also occurred in training or calibration.
+Use the [disjoint V0-V5 GPU replay](hybrid-disjoint.md) for the current comparison.
+
 **Historical GPU study.** The V5 rows below precede the mixed-option entropy
 normalization and offline deadline correction. See the [corrected CPU replay](hybrid-entropy-replay.md)
 for the recalibrated V5 results and the unchanged no-go verdict.

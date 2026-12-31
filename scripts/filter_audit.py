@@ -12,7 +12,8 @@ from continuous_fit import SEEDS
 from continuous_quality import load
 from robust_audit import gpu, report, runner
 
-from akasha_model.hybrid_bench import SPLITS, assess, dossier, paired, questions
+from akasha_model.hybrid_bench import SPLITS, assess, paired, questions
+from akasha_model.hybrid_bench import legacy_dossier as dossier
 from akasha_model.selective import abstain, calibrate, confidence
 
 ARMS = ["v0", "robust", "filtered"]

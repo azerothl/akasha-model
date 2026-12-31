@@ -12,7 +12,8 @@ from scale_fit import SEEDS, Weights, base, cache, chunks, read, tiny, train
 
 from akasha_model.concept import Concept
 from akasha_model.distilled import Student
-from akasha_model.hybrid_bench import SPLITS, batch, dossier, fit_temperature
+from akasha_model.hybrid_bench import SPLITS, batch, fit_temperature
+from akasha_model.hybrid_bench import legacy_dossier as dossier
 from akasha_model.robust import features
 
 ROOT = Path("runs/distilled")

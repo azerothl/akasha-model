@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from numbers import Real
-from typing import Iterable
 
 
 @dataclass(frozen=True)
@@ -64,21 +64,59 @@ def audit_threshold(rows: Iterable[GateObservation], threshold: float | None,
             "upper_group_error": upper_error_bound(len(error_groups), len(accepted_groups), alpha)}
 
 
+@dataclass(frozen=True)
+class CalibratedGate:
+    """A fixed confidence cut and its calibration population. No test observations."""
+    observations: tuple[GateObservation, ...]
+    risk: float
+    alpha: float
+    threshold: float | None
+
+    def audit(self, test: Iterable[GateObservation]) -> dict:
+        test = tuple(test)
+        if not test:
+            raise ValueError("empty test split")
+        if {r.group for r in self.observations} & {r.group for r in test}:
+            raise ValueError("calibration and test contain overlapping groups")
+        result = audit_threshold(test, self.threshold, self.alpha)
+        return {
+            "threshold": self.threshold, "risk": self.risk, "alpha": self.alpha,
+            "calibration": audit_threshold(self.observations, self.threshold, self.alpha),
+            "test": result,
+            "passes_test_bound": self.threshold is not None and result["upper_group_error"] <= self.risk,
+        }
+
+
+def calibrate_gate(calibration: Iterable[GateObservation], risk: float = 0.05,
+                   alpha: float = 0.05) -> CalibratedGate:
+    """Select the widest eligible cut. Only the subsequent independent test is confirmatory."""
+    rows = tuple(calibration)
+    if not rows or not 0 < risk < 1 or not 0 < alpha < 1:
+        raise ValueError("nonempty calibration and risk and alpha in (0, 1) are required")
+    # Each group enters at its highest ready score, and becomes unsafe at its
+    # highest erroneous ready score. Count ties together, with no row inflation.
+    first, wrong = {}, {}
+    for row in rows:
+        if row.planner_ready:
+            first[row.group] = max(first.get(row.group, 0.), row.confidence)
+            if not row.expected_ready:
+                wrong[row.group] = max(wrong.get(row.group, 0.), row.confidence)
+    selected = None
+    # Keep every possible request cutoff, including values within a repeated group.
+    prior = None
+    for cut in sorted({r.confidence for r in rows if r.planner_ready}):
+        n = sum(score >= cut for score in first.values())
+        errors = sum(score >= cut for score in wrong.values())
+        if prior == (errors, n):
+            continue
+        prior = (errors, n)
+        if errors <= risk * n and upper_error_bound(errors, n, alpha) <= risk:
+            selected = cut
+            break
+    return CalibratedGate(rows, risk, alpha, selected)
+
+
 def fit_and_audit(calibration: Iterable[GateObservation], test: Iterable[GateObservation],
                   risk: float = 0.05, alpha: float = 0.05) -> dict:
     """Select the highest-coverage eligible threshold, then audit it once on test."""
-    calibration, test = tuple(calibration), tuple(test)
-    if not calibration or not test or not 0 < risk < 1 or not 0 < alpha < 1:
-        raise ValueError("two nonempty splits and risk and alpha in (0, 1) are required")
-    if {r.group for r in calibration} & {r.group for r in test}:
-        raise ValueError("calibration and test contain overlapping groups")
-    thresholds = sorted({row.confidence for row in calibration if row.planner_ready})
-    selected = None
-    for threshold in thresholds:
-        if audit_threshold(calibration, threshold, alpha)["upper_group_error"] <= risk:
-            selected = threshold
-            break
-    result = audit_threshold(test, selected, alpha)
-    return {"threshold": selected, "risk": risk, "alpha": alpha,
-            "calibration": audit_threshold(calibration, selected, alpha), "test": result,
-            "passes_test_bound": selected is not None and result["upper_group_error"] <= risk}
+    return calibrate_gate(calibration, risk, alpha).audit(test)

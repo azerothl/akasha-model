@@ -9,7 +9,8 @@ import torch
 from continuous_fit import ARMS, SEEDS
 
 from akasha_model.hybrid import load_hybrid, tiny
-from akasha_model.hybrid_bench import TOOLS, batch, canonical, dossier, paired, predict, summarize
+from akasha_model.hybrid_bench import TOOLS, batch, canonical, paired, predict, summarize
+from akasha_model.hybrid_bench import legacy_dossier as dossier
 
 
 def load(folder, name, seed, device):

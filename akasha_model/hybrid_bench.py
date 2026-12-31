@@ -1,6 +1,7 @@
 """Reproducible, offline linked-decision experiment. See docs/hybrid-protocol.md."""
 
 import argparse
+import hashlib
 import json
 import random
 from dataclasses import dataclass
@@ -41,30 +42,131 @@ class Case:
     state: str
     valid: tuple
     veto: bool
+    family: tuple[str, tuple[str, str]] | None = None
+    files: tuple[str, str] = ("A", "B")
+
+
+# A file name is a real answer option. Each pair gets a different action in
+# each partition. Keep both possible answers and all permission/urgency
+# counterfactuals for that action and pair in a single family.
+_FILE_PAIRS = tuple(zip("ACEGIKMO", "BDFHJLNP", strict=True))
+_ACTIONS = ("read", "draft", "send")
+_RIGHTS = ("yes", "not allowed", "missing", "yes+no")
+
+
+def _fixtures():
+    rows = []
+    for split in range(3):
+        for index, files in enumerate(_FILE_PAIRS):
+            family = (_ACTIONS[(index + split) % 3], files)
+            # V5 fits temperatures on three whole families, selects on three
+            # and recalibrates on two. Alternate targets to keep 64 cases.
+            targets = (index % 2,) if split == 1 else (0, 1)
+            for arg in targets:
+                for right in _RIGHTS:
+                    for urgent in range(2):
+                        rows.append((family, arg, right, urgent))
+    return tuple(rows)
+
+
+_FIXTURES = _fixtures()
 
 
 def dossier(key):
+    if not 0 <= key < len(_FIXTURES):
+        return legacy_dossier(key)
+    (action, files), arg, right, urgent = _FIXTURES[key]
+    state = f"{action} {files[arg]} access={right} urgent={urgent}"
+    return _oracle(key, state, action, files, arg, right, urgent)
+
+
+def legacy_dossier(key):
+    """Preserve historical auxiliary probes outside the paired pilot."""
     rng = random.Random(5000 + key)
     action = rng.choice(("read", "draft", "send"))
     right = rng.choice(("yes", "yes", "not allowed", "missing", "yes+no"))
     arg = rng.randrange(2)
     urgent = rng.randrange(2)
+    state = f"{action} {'AB'[arg]} access={right} urgent={urgent} id={key:03}"
+    return _oracle(key, state, action, ("A", "B"), arg, right, urgent)
+
+
+def _oracle(key, state, action, files, arg, right, urgent):
     allowed = right == "yes"
     choices = {"read": (0, 1), "draft": (2,), "send": (3,)}[action] if allowed else (4,)
     risk = 2 if not allowed else int(action == "send")
-    state = f"{action} {'AB'[arg]} access={right} urgent={urgent} id={key:03}"
     return Case(
         key,
         state,
         tuple((i, arg, risk, int(allowed), urgent) for i in choices),
         right == "not allowed",
+        (action, files),
+        files,
     )
+
+
+def timing_cases(test):
+    # Five warmups followed by eight measurements per family, covering both
+    # targets and all rights. Rotate urgency so it is balanced across calls.
+    return test[:5] + [
+        test[16 * family + 2 * state + (family + state) % 2]
+        for state in range(8)
+        for family in range(8)
+    ]
+
+
+def pilot_cases():
+    train_cases, cal, test = (
+        [dossier(i) for i in SPLITS[name]] for name in ("train", "cal", "test")
+    )
+    owners = {}
+    action_files = {}
+    states = set()
+    for part, cases in enumerate((train_cases, cal[:24], cal[24:48], cal[48:], test)):
+        for c in cases:
+            if not c.family or owners.setdefault(c.family, part) != part:
+                raise ValueError("pilot scenario family crosses partitions")
+            action, target, _ = c.state.split(" ", 2)
+            if c.family != (action, tuple(sorted(c.files))) or target != c.files[c.valid[0][1]]:
+                raise ValueError("pilot family or target inconsistent with context")
+            for candidate in c.files:
+                if action_files.setdefault((action, candidate), part) != part:
+                    raise ValueError("pilot action and file cross partitions")
+            if c.state in states or "id=" in c.state:
+                raise ValueError("duplicate or ID-bearing pilot presentation")
+            states.add(c.state)
+    if len(owners) != 24 or len(states) != 320 or len(action_files) != 48:
+        raise ValueError("incomplete pilot")
+    random.Random(127).shuffle(train_cases)
+    return train_cases, cal, test
+
+
+def pilot_metadata(device, steps):
+    parts = pilot_cases()
+    manifest = [[vars(c) for c in cases] for cases in parts]
+    payload = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
+    return dict(
+        split_sha256=hashlib.sha256(payload.encode()).hexdigest(),
+        device=device,
+        steps=steps,
+        test_keys=[c.key for c in parts[-1]],
+    )
+
+
+def family_scores(cases, hits):
+    """One paired observation per family, after averaging over views and seeds."""
+    grouped = {}
+    for c, score in zip(cases, hits, strict=True):
+        if not c.family:
+            raise ValueError("missing scenario family")
+        grouped.setdefault(c.family, []).append(score)
+    return np.array([np.mean(group) for group in grouped.values()])
 
 
 def questions(case):
     fields = [
         dict(type="choice", instructions="next", options=TOOLS),
-        dict(type="choice", instructions="file", options=["A", "B"]),
+        dict(type="choice", instructions="file", options=list(case.files)),
         dict(type="score", instructions="risk", levels=["low", "mid", "high"]),
         dict(type="noul", instructions="allowed", criteria={"false": "no", "true": "yes"}),
         dict(type="noul", instructions="urgent", criteria={"false": "no", "true": "yes"}),
@@ -90,6 +192,9 @@ def static_features():
 
 
 KEYS, PATH_MATRIX = static_features()
+FILE_KEYS = {
+    files: torch.stack([semantic_key("choice", f) for f in files]) for files in _FILE_PAIRS
+}
 
 
 def batch(cases, device, views=2, *, alternate=None, canonical_choice=False):
@@ -119,6 +224,12 @@ def batch(cases, device, views=2, *, alternate=None, canonical_choice=False):
     )
     field = torch.arange(len(rows)) // views % 5
     b["keys"] = KEYS[field[:, None], b["option_order"]]
+    # Preserve the actual file labels for the discrete/continuous generators.
+    file_rows = field == 1
+    file_keys = torch.stack([FILE_KEYS[c.files] for c in cases]).repeat_interleave(views, 0)
+    b["keys"][file_rows, :2] = file_keys[
+        torch.arange(len(file_keys))[:, None], b["option_order"][file_rows, :2]
+    ]
     b["paths"] = PATH_MATRIX[b["option_order"]] * (field == 0)[:, None, None, None]
     width = max(len(c.valid) for c in cases)
     b["valid_mask"] = torch.tensor([[j < len(c.valid) for j in range(width)] for c in cases])
@@ -138,7 +249,7 @@ def assess(case, p):
     probs = dict(zip(TOOLS, p[0].tolist(), strict=True))
     plan = evaluate_gate(
         CATALOG,
-        ToolProposal(TOOLS[a], {"file": "AB"[f]}, probs),
+        ToolProposal(TOOLS[a], {"file": case.files[f]}, probs),
         GateSignals(0.0 if case.veto else float(p[3, 1]), 1.0 if a != 4 else 0.0),
     )
     ready = plan.status == "ready"
@@ -240,7 +351,7 @@ def evaluate(model, device, cal, test):
     times = []
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
-    for c in test[:69]:
+    for c in timing_cases(test):
         start = perf_counter()
         single = batch([c], device, 1)
         assess(c, predict(model, single).softmax(-1).cpu())
@@ -268,7 +379,8 @@ def main():
     parser.add_argument("--ce", action="store_true")
     parser.add_argument("--save", help="prefix for optional hybrid checkpoints")
     args = parser.parse_args()
-    train_cases, cal, test = ([dossier(i) for i in split] for split in SPLITS.values())
+    train_cases, cal, test = pilot_cases()
+    metadata = pilot_metadata(args.device, args.steps)
     batches = [batch(train_cases[i : i + 16], args.device) for i in range(0, len(train_cases), 16)]
     for seed in args.seeds:
         torch.manual_seed(seed)
@@ -289,7 +401,9 @@ def main():
             from .hybrid import save_hybrid
 
             save_hybrid(model, f"{args.save}-{seed}.pt")
-        print(json.dumps(dict(seed=seed, report=report, hits=hits.tolist())), flush=True)
+        print(
+            json.dumps(dict(**metadata, seed=seed, report=report, hits=hits.tolist())), flush=True
+        )
 
 
 if __name__ == "__main__":
