@@ -26,7 +26,7 @@ Statuses:
 | Status | Meaning | What your host should do |
 |--------|---------|---------------------------|
 | `ready` | Gates passed | Run your own permission checks, then execute |
-| `abstain` | Low confidence / unclear choice | Ask the user, or ask System 2 to reformulate |
+| `abstain` | Low confidence, unclear choice or insufficient context | Ask the user, or ask System 2 to reformulate |
 | `blocked` | Policy / risk / schema / capability | Do **not** execute; show `plan.reason` |
 
 ### Fail-closed under injection
@@ -35,6 +35,11 @@ Path A is a **deterministic** policy-enforcement point. Natural language in
 tool arguments, catalog descriptions, or pasted prior tool outputs **cannot**
 change `GateSignals`, grant capabilities, skip confirmation, or force
 `ready`. Only typed signals + catalog schema + planner thresholds matter.
+
+An explicit `sufficient_context` below the threshold yields `abstain` once
+the other checks pass. An absent signal still blocks. Authorization, risk,
+capability, confirmation and schema failures take priority over requests
+for clarification, including when an authority profile is active.
 
 Red-team fixtures (must stay `blocked` / `abstain` under honest deny signals):
 
@@ -177,6 +182,11 @@ plan = evaluate_gate(tools, proposal, signals)
 When `budget_remaining` is omitted (`None`), the gate does not enforce a
 budget. The model never increments or resets counters.
 
+The JSON request preserves optional `budget_remaining` and `consequence`
+values. Confirmation and catalog flags must be actual JSON booleans. A
+string such as `"false"` or a numeric `1` is invalid. The host must also
+return the boolean `True` from its final permission check before dispatch.
+
 ### Path A latency (measure, don't flake)
 
 ```sh
@@ -248,6 +258,34 @@ Use this when you want the **model** to fill risk (`Score`) and authorization
 nouls from the situation text. The Choice used by the planner is peaked on the
 System 2 proposal (Akasha authorizes that call; it does not invent a different
 tool by default).
+
+Use plain situation text or an object with a `situation` or `user_request`
+string. The planner checks that any supplied `proposal`, `arguments` and
+`confirmation_given` fields match the actual call. For structured mail with
+`body` and `to` or `list`, it masks the message body, subject and address
+fields before scoring. The original arguments still go through schema checks
+and reach the host unchanged on `ready`. Direct `score_proposal` calls return
+raw model predictions and do not apply these planner checks.
+
+The scorer sees a file's type and extension in place of its private path.
+For currency arguments such as `amount_eur`, the scorer keeps the original
+inputs unless the host schema sets a finite `maximum`. With a maximum, the
+projection preserves the exact amount under its currency code and masks
+opaque identifiers. The scored gate rejects nonpositive, nonfinite and
+out-of-bounds amounts. No payment ceiling is inferred from a confirmation
+or from the model. The host must enforce its own spending limits.
+
+`plan_scored_proposal` also checks the untruncated request. It can block
+credential paths, destructive commands, conflicting recipients and explicit
+denials. Invalid schemas and these vetoes take precedence over clarification.
+When the user explicitly expresses uncertainty, the scored gate returns
+`abstain` with any planner refusal in the reason. No arguments are forwarded.
+Reevaluate the entire call after clarification, including any confirmation.
+Missing or truncated situations also require clarification unless already
+blocked. These English and French heuristics can miss paraphrases or flag
+benign requests.
+The host remains responsible for confirming intent, checking final paths and
+permissions, and validating the actual command, addresses and message content.
 
 ```python
 import torch

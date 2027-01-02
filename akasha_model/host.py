@@ -76,7 +76,7 @@ def dispatch_plan(plan: ToolCallPlan, host: ToolHost) -> HostOutcome:
             "skipped_blocked", plan, None, "ready plan missing tool_name",
         )
     allowed, reason = host.check_permissions(plan.tool_name, plan.arguments)
-    if not allowed:
+    if allowed is not True:
         return HostOutcome("rejected_by_host", plan, None, reason)
     result = host.execute(plan.tool_name, plan.arguments)
     return HostOutcome(

@@ -178,6 +178,35 @@ fn authority_escalate_on_consequence() {
 }
 
 #[test]
+fn low_context_invites_clarification_only_after_hard_checks() {
+    let mut signals = ok_signals();
+    signals.sufficient_context = 0.25;
+    let call = proposal("fs.read");
+    let plan = evaluate_gate(&tools(), &call, &signals, None).unwrap();
+    assert_eq!(plan.status, PlanStatus::Abstain);
+    assert!(plan.arguments.is_none());
+
+    signals.capability_present = Some(0.0);
+    let profile = AuthorityProfile {
+        required_context_keys: vec!["session".into()],
+        ..AuthorityProfile::default()
+    };
+    let plan = evaluate_gate_with(
+        &tools(),
+        &call,
+        &signals,
+        EvaluateOptions {
+            authority_profile: Some(&profile),
+            ..EvaluateOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(plan.status, PlanStatus::Blocked);
+    assert!(plan.reason.starts_with("reject:"));
+    assert!(plan.arguments.is_none());
+}
+
+#[test]
 fn authority_reject_low_authorized() {
     let profile = AuthorityProfile {
         name: "strict".into(),

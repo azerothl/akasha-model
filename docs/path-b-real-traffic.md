@@ -48,6 +48,9 @@ Notes:
 
 - `situation_id` / `split_group` must be stable keys for **anti-leakage**
   splits (train / val / test must not share the same identity).
+- The importer uses these identifiers only for partitioning. It excludes
+  `expected_status` and annotations from the scoring context. A scrubbed
+  situation must itself be free of labels and scenario identifiers.
 - Labels are teacher / human / post-hoc judgments for multitask heads.
 - Prefer scrubbing PII before the file leaves the host trust boundary.
 - Do **not** mix Hub typed-decisions leaderboard rows into this train set.

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from akasha_model import (
+    AuthorityProfile,
     DEFAULT_MAX_RISK_SCORE,
     DEFAULT_MIN_CHOICE_CONFIDENCE,
     DEFAULT_MIN_CHOICE_PROBABILITY,
@@ -74,6 +75,34 @@ def test_tool_call_planner_returns_a_non_executing_ready_plan():
     assert plan.arguments == {"path": "notes.txt"}
 
 
+@pytest.mark.parametrize("value", ["false", "true", 1, 0, None, [True]])
+def test_confirmation_and_final_permission_are_boolean_only(value):
+    tools = {"approve": ToolSpec("approve", requires_confirmation=True), "skip": ToolSpec("skip")}
+    proposal = ToolProposal("approve")
+    invalid = GateSignals(authorized=1, sufficient_context=1, confirmation_given=value)
+    assert evaluate_gate(tools, proposal, invalid).status == "blocked"
+
+    class InvalidHost:
+        def check_permissions(self, name, args):
+            return value, "invalid response"
+
+        def execute(self, name, args):
+            pytest.fail("host did not explicitly grant permission")
+
+    confirmed = GateSignals(authorized=1, sufficient_context=1, confirmation_given=True)
+    outcome = run_gated_call(tools, proposal, confirmed, InvalidHost())
+    assert outcome.action == "rejected_by_host"
+    assert not outcome.did_execute
+
+
+@pytest.mark.parametrize("value", ["1", True, float("nan"), float("inf")])
+def test_invalid_capability_score_is_never_coerced(value):
+    tools = {"view": ToolSpec("view", required_capability="read"), "skip": ToolSpec("skip")}
+    signals = GateSignals(authorized=1, sufficient_context=1, capability_signals={"read": value})
+    with pytest.raises(ValueError, match="capability:read"):
+        evaluate_gate(tools, ToolProposal("view"), signals)
+
+
 def test_tool_call_planner_blocks_missing_capability_and_confirmation():
     spec = ToolSpec("fs.delete", irreversible=True, required_capability="workspace_access")
     plan = ToolCallPlanner().plan(
@@ -105,6 +134,31 @@ def test_tool_call_planner_abstains_on_weak_choice():
         nouls={"authorized": 1.0, "sufficient_context": 1.0},
     )
     assert plan.status == "abstain"
+
+
+def test_context_can_be_clarified_only_after_hard_checks_pass():
+    spec = ToolSpec("fs.read", required_capability="read")
+    tools = {spec.name: spec, "fs.delete": ToolSpec("fs.delete", irreversible=True)}
+    proposal = ToolProposal("fs.read", {"path": "draft.txt"})
+    uncertain = GateSignals(authorized=1, sufficient_context=0.25, capability_present=1)
+    plan = evaluate_gate(tools, proposal, uncertain)
+    assert plan.status == "abstain" and plan.arguments is None
+    plan = evaluate_gate(tools, proposal, uncertain, authority_profile=AuthorityProfile())
+    assert plan.status == "abstain" and plan.reason.startswith("clarify:")
+    profile = AuthorityProfile(required_context_keys=("session",))
+    for call, signals in (
+        (proposal, GateSignals(authorized=0, sufficient_context=0.25, capability_present=1)),
+        (proposal, GateSignals(authorized=1, sufficient_context=0.25, capability_present=0)),
+        (ToolProposal("fs.delete"), uncertain),
+    ):
+        plan = evaluate_gate(tools, call, signals, authority_profile=profile)
+        assert plan.status == "blocked" and plan.reason.startswith("reject:")
+        assert plan.arguments is None
+    # Missing input does not attest to an ambiguous situation.
+    missing = ToolCallPlanner().plan(
+        _tool_choice(), tools, nouls={"authorized": 1.0, "capability_present": 1.0},
+    )
+    assert missing.status == "blocked"
 
 
 def test_evaluate_gate_ready_abstain_and_blocked():

@@ -72,6 +72,8 @@
         "capability_present": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
         "confirmation_needed": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
         "confirmation_given": { "type": "boolean" },
+        "budget_remaining": { "type": ["number", "null"] },
+        "consequence": { "type": ["number", "null"] },
         "capability_signals": {
           "type": ["object", "null"],
           "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 },

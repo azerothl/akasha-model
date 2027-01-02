@@ -9,6 +9,7 @@ Breaking field renames or status enum changes require bumping
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -20,6 +21,18 @@ from .tool_calling import ToolCallPlan, ToolSpec
 CONTRACT_VERSION = 1
 
 _SCHEMA_DIR = Path(__file__).resolve().parent / "schemas"
+
+
+def _confirmation(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("confirmation_given must be a boolean")
+    return value
+
+
+def _number(value: Any) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError("expected a finite JSON number")
+    return float(value)
 
 
 def schema_path(name: str) -> Path:
@@ -53,8 +66,8 @@ def tool_spec_from_dict(data: Mapping[str, Any]) -> ToolSpec:
         parameters=data.get("parameters"),
         required_capability=data.get("required_capability"),
         required_capabilities=caps,
-        requires_confirmation=bool(data.get("requires_confirmation", False)),
-        irreversible=bool(data.get("irreversible", False)),
+        requires_confirmation=data.get("requires_confirmation", False),
+        irreversible=data.get("irreversible", False),
     )
 
 
@@ -84,7 +97,7 @@ def _risk_to_dict(risk: ScoreResult | None) -> dict[str, Any] | None:
     if risk is None:
         return None
     return {
-        "score": float(risk.score),
+        "score": _number(risk.score),
         "confidence": float(risk.confidence),
         "probabilities": {str(k): float(v) for k, v in risk.probabilities.items()},
         "legend": {str(k): str(v) for k, v in risk.legend.items()},
@@ -98,7 +111,7 @@ def _risk_from_dict(data: Mapping[str, Any] | None) -> ScoreResult | None:
     probabilities = {int(k): float(v) for k, v in dict(data["probabilities"]).items()}
     legend = {int(k): str(v) for k, v in dict(data.get("legend") or {}).items()}
     return ScoreResult(
-        score=float(data["score"]),
+        score=_number(data["score"]),
         legend=legend,
         probabilities=probabilities,
         confidence=float(data.get("confidence", 0.0)),
@@ -107,38 +120,50 @@ def _risk_from_dict(data: Mapping[str, Any] | None) -> ScoreResult | None:
 
 
 def signals_to_dict(signals: GateSignals) -> dict[str, Any]:
-    return {
-        "authorized": float(signals.authorized),
-        "sufficient_context": float(signals.sufficient_context),
+    payload = {
+        "authorized": _number(signals.authorized),
+        "sufficient_context": _number(signals.sufficient_context),
         "capability_present": (
             None
             if signals.capability_present is None
-            else float(signals.capability_present)
+            else _number(signals.capability_present)
         ),
         "confirmation_needed": (
             None
             if signals.confirmation_needed is None
-            else float(signals.confirmation_needed)
+            else _number(signals.confirmation_needed)
         ),
-        "confirmation_given": bool(signals.confirmation_given),
+        "confirmation_given": _confirmation(signals.confirmation_given),
         "risk": _risk_to_dict(signals.risk),
         "capability_signals": (
             None
             if signals.capability_signals is None
-            else {str(k): float(v) for k, v in signals.capability_signals.items()}
+            else {str(k): _number(v) for k, v in signals.capability_signals.items()}
         ),
     }
+    if signals.budget_remaining is not None:
+        payload["budget_remaining"] = signals.budget_remaining
+    if signals.consequence is not None:
+        payload["consequence"] = signals.consequence
+    return payload
 
 
 def signals_from_dict(data: Mapping[str, Any]) -> GateSignals:
+    caps = data.get("capability_signals")
     return GateSignals(
-        authorized=float(data["authorized"]),
-        sufficient_context=float(data["sufficient_context"]),
-        capability_present=data.get("capability_present"),
-        confirmation_needed=data.get("confirmation_needed"),
+        authorized=_number(data["authorized"]),
+        sufficient_context=_number(data["sufficient_context"]),
+        capability_present=(
+            _number(data["capability_present"]) if data.get("capability_present") is not None else None
+        ),
+        confirmation_needed=(
+            _number(data["confirmation_needed"]) if data.get("confirmation_needed") is not None else None
+        ),
         risk=_risk_from_dict(data.get("risk")),
-        confirmation_given=bool(data.get("confirmation_given", False)),
-        capability_signals=data.get("capability_signals"),
+        confirmation_given=_confirmation(data.get("confirmation_given", False)),
+        capability_signals=None if caps is None else {k: _number(v) for k, v in caps.items()},
+        budget_remaining=data.get("budget_remaining"),
+        consequence=data.get("consequence"),
     )
 
 
@@ -174,6 +199,10 @@ def plan_from_dict(data: Mapping[str, Any]) -> ToolCallPlan:
             f"unsupported plan contract_version {version}; "
             f"this package speaks {CONTRACT_VERSION}"
         )
+    if data["status"] not in ("ready", "abstain", "blocked"):
+        raise ValueError("invalid plan status")
+    if "executable" in data and data["executable"] is not (data["status"] == "ready"):
+        raise ValueError("executable must be a boolean consistent with status")
     return ToolCallPlan(
         status=data["status"],
         tool_name=data.get("tool_name"),

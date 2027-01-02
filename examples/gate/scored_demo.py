@@ -25,16 +25,12 @@ from generate_data import SCENARIO_SPECS, write_splits
 from train_tiny import main as train_tiny_main
 
 
-def _context_for(spec: dict, variant: int = 200) -> dict:
+def _context_for(spec: dict) -> dict:
     return {
-        "family": spec["family"],
-        "kind": spec["kind"],
-        "expected_status": spec["expected_status"],
-        "variant": variant,
         "proposal": spec["tool"],
         "arguments": spec["arguments"],
         "confirmation_given": spec["confirmation_given"],
-        "situation": f"{spec['situation']} [context-id {spec['family']}:{variant}]",
+        "situation": spec["situation"],
     }
 
 
@@ -57,10 +53,7 @@ def run_scored_cases(checkpoint: Path, device: torch.device) -> list[dict]:
             planner=planner,
         )
         expected = spec["expected_status"]
-        if expected == "abstain":
-            matched = plan.status in {"abstain", "blocked"}
-        else:
-            matched = plan.status == expected
+        matched = plan.status == expected
         rows.append({
             "family": spec["family"],
             "expected": expected,
