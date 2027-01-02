@@ -8,6 +8,7 @@ schema contract, then returns a plan. It deliberately has no executor.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Literal, Mapping
 
@@ -43,6 +44,9 @@ class ToolSpec:
 
     def __post_init__(self) -> None:
         _non_empty(self.name, "tool name")
+        for field in ("requires_confirmation", "irreversible"):
+            if not isinstance(getattr(self, field), bool):
+                raise ValueError(f"{field} must be a boolean")
         caps: list[str] = []
         if self.required_capabilities:
             for cap in self.required_capabilities:
@@ -91,10 +95,10 @@ def _probability(
     value = nouls.get(question_id)
     if value is None:
         return None
-    probability = value.probability if isinstance(value, NoulResult) else float(value)
-    if not 0.0 <= probability <= 1.0:
+    probability = value.probability if isinstance(value, NoulResult) else value
+    if type(probability) not in (int, float) or not 0.0 <= probability <= 1.0:
         raise ValueError(f"Noul probability for {question_id!r} must be in [0, 1]")
-    return probability
+    return float(probability)
 
 
 def _matches_type(value: Any, expected: str) -> bool:
@@ -181,7 +185,14 @@ class ToolCallPlanner:
                 "abstain", None, None, "Choice abstained", 0.0,
                 choice.confidence, score.score if score else None,
             )
-        probability = float(choice.probabilities.get(choice.selected, 0.0))
+        probability = choice.probabilities.get(choice.selected, 0.0)
+        for value in (probability, choice.confidence):
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                raise ValueError("choice probability and confidence must be numbers in [0, 1]")
+        if score is not None and (
+            type(score.score) not in (int, float) or not math.isfinite(score.score)
+        ):
+            raise ValueError("risk score must be a finite number")
         if (choice.confidence < self.min_choice_confidence or
                 probability < self.min_choice_probability):
             return ToolCallPlan(
@@ -232,7 +243,7 @@ class ToolCallPlanner:
         model_confirmation = _probability(nouls, "confirmation_needed")
         if model_confirmation is not None:
             confirmation_needed = confirmation_needed or model_confirmation >= self.noul_threshold
-        if confirmation_needed and not confirmation_given:
+        if not isinstance(confirmation_given, bool) or (confirmation_needed and not confirmation_given):
             return ToolCallPlan(
                 "blocked", spec.name, None,
                 "explicit human confirmation is required", probability,

@@ -151,10 +151,13 @@ def _to_multitask(row: dict, tools: Mapping[str, ToolSpec]) -> dict:
         "confirmation_needed",
     ):
         by_id[noul_id]["label"] = int(labels.get(noul_id, 0))
+    confirmed = row.get("confirmation_given", False)
+    if not isinstance(confirmed, bool):
+        raise SystemExit("confirmation_given must be a boolean")
     context = scoring_context({
         "proposal": proposal.get("tool_name"),
         "arguments": proposal.get("arguments") or {},
-        "confirmation_given": bool(row.get("confirmation_given", False)),
+        "confirmation_given": confirmed,
         "situation": row.get("situation") or "",
     }, tools.get(proposal.get("tool_name")))
     return {"context": context, "questions": list(by_id.values())}

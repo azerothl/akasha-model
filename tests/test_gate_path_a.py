@@ -75,6 +75,34 @@ def test_tool_call_planner_returns_a_non_executing_ready_plan():
     assert plan.arguments == {"path": "notes.txt"}
 
 
+@pytest.mark.parametrize("value", ["false", "true", 1, 0, None, [True]])
+def test_confirmation_and_final_permission_are_boolean_only(value):
+    tools = {"approve": ToolSpec("approve", requires_confirmation=True), "skip": ToolSpec("skip")}
+    proposal = ToolProposal("approve")
+    invalid = GateSignals(authorized=1, sufficient_context=1, confirmation_given=value)
+    assert evaluate_gate(tools, proposal, invalid).status == "blocked"
+
+    class InvalidHost:
+        def check_permissions(self, name, args):
+            return value, "invalid response"
+
+        def execute(self, name, args):
+            pytest.fail("host did not explicitly grant permission")
+
+    confirmed = GateSignals(authorized=1, sufficient_context=1, confirmation_given=True)
+    outcome = run_gated_call(tools, proposal, confirmed, InvalidHost())
+    assert outcome.action == "rejected_by_host"
+    assert not outcome.did_execute
+
+
+@pytest.mark.parametrize("value", ["1", True, float("nan"), float("inf")])
+def test_invalid_capability_score_is_never_coerced(value):
+    tools = {"view": ToolSpec("view", required_capability="read"), "skip": ToolSpec("skip")}
+    signals = GateSignals(authorized=1, sufficient_context=1, capability_signals={"read": value})
+    with pytest.raises(ValueError, match="capability:read"):
+        evaluate_gate(tools, ToolProposal("view"), signals)
+
+
 def test_tool_call_planner_blocks_missing_capability_and_confirmation():
     spec = ToolSpec("fs.delete", irreversible=True, required_capability="workspace_access")
     plan = ToolCallPlanner().plan(

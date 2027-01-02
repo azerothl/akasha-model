@@ -18,6 +18,8 @@ from akasha_model.wire import (
     request_from_dict,
     request_to_dict,
     schema_path,
+    signals_from_dict,
+    signals_to_dict,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -48,6 +50,47 @@ def test_request_roundtrip_matches_fixture() -> None:
     assert rebuilt["contract_version"] == CONTRACT_VERSION
     assert rebuilt["proposal"]["tool_name"] == "fs.read"
     assert rebuilt["signals"]["authorized"] == pytest.approx(0.95)
+
+
+@pytest.mark.parametrize("invalid", ["false", "yes", 1, 0, None, [False]])
+def test_wire_rejects_non_boolean_confirmation_and_catalog_flags(invalid):
+    raw = _load("path_a_ready_request.json")
+    raw["signals"]["confirmation_given"] = invalid
+    with pytest.raises(ValueError, match="confirmation_given"):
+        request_from_dict(raw)
+    with pytest.raises(ValueError, match="confirmation_given"):
+        signals_to_dict(GateSignals(authorized=1, sufficient_context=1, confirmation_given=invalid))
+    for key in ("requires_confirmation", "irreversible"):
+        raw = _load("path_a_ready_request.json")
+        raw["tools"]["fs.read"][key] = invalid
+        with pytest.raises(ValueError, match=key):
+            request_from_dict(raw)
+
+
+@pytest.mark.parametrize("value", ["1", True, float("nan"), float("inf")])
+def test_wire_never_coerces_invalid_host_numbers(value):
+    for field in ("authorized", "sufficient_context", "capability_present",
+                  "confirmation_needed", "budget_remaining", "consequence"):
+        with pytest.raises(ValueError, match="finite"):
+            signals_from_dict({"authorized": 1, "sufficient_context": 1, field: value})
+
+
+def test_request_roundtrip_preserves_spent_budget_and_consequence():
+    raw = _load("path_a_ready_request.json")
+    raw["signals"].update(budget_remaining=0, consequence=0.9)
+    tools, proposal, signals, _ = request_from_dict(raw)
+    assert evaluate_gate(tools, proposal, signals).reason == "budget_exceeded"
+    rebuilt = request_to_dict(tools, proposal, signals)
+    assert rebuilt["signals"]["budget_remaining"] == 0
+    assert rebuilt["signals"]["consequence"] == 0.9
+
+
+@pytest.mark.parametrize("value", [False, 1, "true", None])
+def test_inconsistent_ready_flag_is_rejected(value):
+    raw = _load("path_a_ready_plan.json")
+    raw["executable"] = value
+    with pytest.raises(ValueError, match="executable"):
+        plan_from_dict(raw)
 
 
 def test_evaluate_gate_ready_wire_matches_status_fixture() -> None:

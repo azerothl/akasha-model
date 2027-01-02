@@ -8,6 +8,7 @@ decides ``ready`` / ``abstain`` / ``blocked``. Side effects stay in the host
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -73,6 +74,12 @@ class GateSignals:
     capability_signals: Mapping[str, float] | None = None
     consequence: float | None = None
     context: Mapping[str, object] | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("budget_remaining", "consequence"):
+            value = getattr(self, name)
+            if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
+                raise ValueError(f"{name} must be a finite number")
 
 
 def choice_from_proposal(
@@ -168,7 +175,7 @@ def evaluate_gate(
         nouls["capability_present"] = signals.capability_present
     if signals.capability_signals:
         for cap, value in signals.capability_signals.items():
-            nouls[f"capability:{cap}"] = float(value)
+            nouls[f"capability:{cap}"] = value
     if signals.confirmation_needed is not None:
         nouls["confirmation_needed"] = signals.confirmation_needed
     plan = active.plan(

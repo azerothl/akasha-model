@@ -182,6 +182,11 @@ plan = evaluate_gate(tools, proposal, signals)
 When `budget_remaining` is omitted (`None`), the gate does not enforce a
 budget. The model never increments or resets counters.
 
+The JSON request preserves optional `budget_remaining` and `consequence`
+values. Confirmation and catalog flags must be actual JSON booleans. A
+string such as `"false"` or a numeric `1` is invalid. The host must also
+return the boolean `True` from its final permission check before dispatch.
+
 ### Path A latency (measure, don't flake)
 
 ```sh
