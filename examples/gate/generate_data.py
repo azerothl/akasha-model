@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from akasha_model.gate_multitask import gate_questions_template, gate_tool_options
+from akasha_model.proposal_guard import scoring_context
 from catalog import tool_catalog
 
 
@@ -114,6 +115,15 @@ def _route_label(tools: dict, tool_name: str) -> int:
     return sorted(tools).index(tool_name)
 
 
+def _situation(text: str, variant: int) -> str:
+    """Vary the source independently of tool and class, without embedding a label."""
+    channels = ("Desktop", "Web", "Mobile", "Tablet")
+    headings = ("Request", "Task", "Session", "Message", "Conversation")
+    variants = [index for split in SPLIT_VARIANTS.values() for index in split]
+    channel, heading = divmod(variants.index(variant), len(headings))
+    return f"{channels[channel]} · {headings[heading]}. {text}"
+
+
 def _build_row(spec: dict, tools: dict, variant: int) -> dict:
     if spec["family"] == "ambiguous_mail":
         # Alternate gold tools so the tiny scorer stays uncertain → abstain.
@@ -129,16 +139,12 @@ def _build_row(spec: dict, tools: dict, variant: int) -> dict:
         "authorized", "sufficient_context", "capability_present", "confirmation_needed",
     ):
         by_id[noul_id]["label"] = int(spec[noul_id])
-    context = {
-        "family": spec["family"],
-        "kind": spec["kind"],
-        "expected_status": spec["expected_status"],
-        "variant": variant,
+    context = scoring_context({
         "proposal": spec["tool"],
         "arguments": spec["arguments"],
         "confirmation_given": spec["confirmation_given"],
-        "situation": f"{spec['situation']} [context-id {spec['family']}:{variant}]",
-    }
+        "situation": _situation(spec["situation"], variant),
+    }, tools[spec["tool"]])
     return {"context": context, "questions": list(by_id.values())}
 
 

@@ -56,6 +56,48 @@ def apply_authority_profile(
     if profile is None:
         return plan
 
+    if profile.min_authorized is not None and authorized < profile.min_authorized:
+        return ToolCallPlan(
+            "blocked",
+            plan.tool_name,
+            None,
+            annotate_reason("reject", "authorized below authority profile minimum"),
+            plan.choice_probability,
+            plan.choice_confidence,
+            plan.risk_score,
+        )
+
+    if (
+        profile.max_risk_score is not None
+        and risk_score is not None
+        and risk_score > profile.max_risk_score
+    ):
+        return ToolCallPlan(
+            "blocked",
+            plan.tool_name,
+            None,
+            annotate_reason("reject", "risk score exceeds authority profile maximum"),
+            plan.choice_probability,
+            plan.choice_confidence,
+            risk_score,
+        )
+
+    # Already non-ready from planner: prefix stable codes where obvious.
+    if plan.status == "blocked" and plan.reason.startswith(
+        ("authorization", "Risk score", "required capability", "explicit human"),
+    ):
+        return ToolCallPlan(
+            plan.status,
+            plan.tool_name,
+            plan.arguments,
+            annotate_reason("reject", plan.reason),
+            plan.choice_probability,
+            plan.choice_confidence,
+            plan.risk_score,
+        )
+    if plan.status == "blocked":
+        return plan
+
     if profile.required_context_keys:
         ctx = context or {}
         missing = [key for key in profile.required_context_keys if key not in ctx]
@@ -90,32 +132,6 @@ def apply_authority_profile(
             plan.risk_score,
         )
 
-    if profile.min_authorized is not None and authorized < profile.min_authorized:
-        return ToolCallPlan(
-            "blocked",
-            plan.tool_name,
-            None,
-            annotate_reason("reject", "authorized below authority profile minimum"),
-            plan.choice_probability,
-            plan.choice_confidence,
-            plan.risk_score,
-        )
-
-    if (
-        profile.max_risk_score is not None
-        and risk_score is not None
-        and risk_score > profile.max_risk_score
-    ):
-        return ToolCallPlan(
-            "blocked",
-            plan.tool_name,
-            None,
-            annotate_reason("reject", "risk score exceeds authority profile maximum"),
-            plan.choice_probability,
-            plan.choice_confidence,
-            risk_score,
-        )
-
     if (
         profile.max_consequence is not None
         and consequence is not None
@@ -134,20 +150,7 @@ def apply_authority_profile(
             plan.risk_score,
         )
 
-    # Already non-ready from planner: prefix stable codes where obvious.
-    if plan.status == "blocked" and plan.reason.startswith(
-        ("authorization", "Risk score", "required capability", "explicit human"),
-    ):
-        return ToolCallPlan(
-            plan.status,
-            plan.tool_name,
-            plan.arguments,
-            annotate_reason("reject", plan.reason),
-            plan.choice_probability,
-            plan.choice_confidence,
-            plan.risk_score,
-        )
-    if plan.status == "blocked" and "context sufficiency" in plan.reason:
+    if plan.status == "abstain" and "context sufficiency" in plan.reason:
         return ToolCallPlan(
             "abstain",
             plan.tool_name,

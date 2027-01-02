@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any, Mapping
 
+from akasha_model.proposal_guard import scoring_context
 from akasha_model.tool_calling import ToolSpec
 
 from catalog import tool_catalog
@@ -150,16 +151,12 @@ def _to_multitask(row: dict, tools: Mapping[str, ToolSpec]) -> dict:
         "confirmation_needed",
     ):
         by_id[noul_id]["label"] = int(labels.get(noul_id, 0))
-    context = {
-        "situation_id": row.get("situation_id"),
-        "split_group": row.get("split_group") or row.get("situation_id"),
-        "kind": "host_export",
-        "expected_status": row.get("expected_status"),
+    context = scoring_context({
         "proposal": proposal.get("tool_name"),
         "arguments": proposal.get("arguments") or {},
         "confirmation_given": bool(row.get("confirmation_given", False)),
         "situation": row.get("situation") or "",
-    }
+    }, tools.get(proposal.get("tool_name")))
     return {"context": context, "questions": list(by_id.values())}
 
 

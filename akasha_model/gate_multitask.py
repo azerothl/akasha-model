@@ -25,6 +25,7 @@ from .multitask import (
     MultiQuestionCollator,
     MultiQuestionExample,
     MultiQuestionTinyScorer,
+    serialize_state,
     validate_multi,
 )
 from .multitask_eval import load_checkpoint
@@ -37,6 +38,7 @@ from .primitives import (
     choice_result,
     score_result,
 )
+from .proposal_guard import guard_scored_plan, scoring_context
 from .tool_calling import ToolCallPlan, ToolCallPlanner, ToolSpec
 
 
@@ -224,16 +226,28 @@ def plan_scored_proposal(
     planner: ToolCallPlanner | None = None,
     use_model_choice: bool = False,
 ) -> ToolCallPlan:
-    """Score risk/nouls (and optionally route), then gate; never executes."""
+    """Score a privacy-filtered context, plan and check the original proposal.
+
+    The raw scorer remains available via score_proposal. Only a reviewed plan
+    can reach the host through run_scored_gated_call.
+    """
+    spec = tools.get(proposal.tool_name)
+    model_context = scoring_context(context, spec)
     choice, signals = score_proposal(
-        model, collator, tools, proposal, context=context, device=device,
+        model, collator, tools, proposal, context=model_context, device=device,
         confirmation_given=confirmation_given,
         use_model_choice=use_model_choice,
     )
-    return evaluate_gate(
+    plan = evaluate_gate(
         tools, proposal, signals,
         planner=planner or default_gate_planner(),
         choice=choice,
+    )
+    encoded = serialize_state(model_context).encode("utf-8", errors="replace")
+    return guard_scored_plan(
+        plan, proposal, context, confirmation_given,
+        truncated=len(encoded) > collator.context_tokens,
+        spec=spec,
     )
 
 

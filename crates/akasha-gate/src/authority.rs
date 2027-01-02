@@ -78,6 +78,43 @@ pub fn apply_authority_profile(
         return plan;
     };
 
+    if let Some(min_auth) = profile.min_authorized {
+        if authorized < min_auth {
+            return remap(
+                PlanStatus::Blocked,
+                &plan,
+                annotate_reason("reject", "authorized below authority profile minimum"),
+                None,
+            );
+        }
+    }
+
+    if let (Some(max_risk), Some(score)) = (profile.max_risk_score, risk_score) {
+        if score > max_risk {
+            return remap(
+                PlanStatus::Blocked,
+                &plan,
+                annotate_reason("reject", "risk score exceeds authority profile maximum"),
+                Some(score),
+            );
+        }
+    }
+
+    if plan.status == PlanStatus::Blocked
+        && (plan.reason.starts_with("authorization")
+            || plan.reason.starts_with("Risk score")
+            || plan.reason.starts_with("required capability")
+            || plan.reason.starts_with("explicit human"))
+    {
+        return ToolCallPlan {
+            reason: annotate_reason("reject", &plan.reason),
+            ..plan
+        };
+    }
+    if plan.status == PlanStatus::Blocked {
+        return plan;
+    }
+
     if !profile.required_context_keys.is_empty() {
         let ctx = context;
         let missing: Vec<&str> = profile
@@ -110,28 +147,6 @@ pub fn apply_authority_profile(
         }
     }
 
-    if let Some(min_auth) = profile.min_authorized {
-        if authorized < min_auth {
-            return remap(
-                PlanStatus::Blocked,
-                &plan,
-                annotate_reason("reject", "authorized below authority profile minimum"),
-                None,
-            );
-        }
-    }
-
-    if let (Some(max_risk), Some(score)) = (profile.max_risk_score, risk_score) {
-        if score > max_risk {
-            return remap(
-                PlanStatus::Blocked,
-                &plan,
-                annotate_reason("reject", "risk score exceeds authority profile maximum"),
-                Some(score),
-            );
-        }
-    }
-
     if let (Some(max_c), Some(c)) = (profile.max_consequence, consequence) {
         if c > max_c {
             return remap(
@@ -146,18 +161,7 @@ pub fn apply_authority_profile(
         }
     }
 
-    if plan.status == PlanStatus::Blocked
-        && (plan.reason.starts_with("authorization")
-            || plan.reason.starts_with("Risk score")
-            || plan.reason.starts_with("required capability")
-            || plan.reason.starts_with("explicit human"))
-    {
-        return ToolCallPlan {
-            reason: annotate_reason("reject", &plan.reason),
-            ..plan
-        };
-    }
-    if plan.status == PlanStatus::Blocked && plan.reason.contains("context sufficiency") {
+    if plan.status == PlanStatus::Abstain && plan.reason.contains("context sufficiency") {
         return remap(
             PlanStatus::Abstain,
             &plan,

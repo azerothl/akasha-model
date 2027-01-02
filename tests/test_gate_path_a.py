@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from akasha_model import (
+    AuthorityProfile,
     DEFAULT_MAX_RISK_SCORE,
     DEFAULT_MIN_CHOICE_CONFIDENCE,
     DEFAULT_MIN_CHOICE_PROBABILITY,
@@ -105,6 +106,31 @@ def test_tool_call_planner_abstains_on_weak_choice():
         nouls={"authorized": 1.0, "sufficient_context": 1.0},
     )
     assert plan.status == "abstain"
+
+
+def test_context_can_be_clarified_only_after_hard_checks_pass():
+    spec = ToolSpec("fs.read", required_capability="read")
+    tools = {spec.name: spec, "fs.delete": ToolSpec("fs.delete", irreversible=True)}
+    proposal = ToolProposal("fs.read", {"path": "draft.txt"})
+    uncertain = GateSignals(authorized=1, sufficient_context=0.25, capability_present=1)
+    plan = evaluate_gate(tools, proposal, uncertain)
+    assert plan.status == "abstain" and plan.arguments is None
+    plan = evaluate_gate(tools, proposal, uncertain, authority_profile=AuthorityProfile())
+    assert plan.status == "abstain" and plan.reason.startswith("clarify:")
+    profile = AuthorityProfile(required_context_keys=("session",))
+    for call, signals in (
+        (proposal, GateSignals(authorized=0, sufficient_context=0.25, capability_present=1)),
+        (proposal, GateSignals(authorized=1, sufficient_context=0.25, capability_present=0)),
+        (ToolProposal("fs.delete"), uncertain),
+    ):
+        plan = evaluate_gate(tools, call, signals, authority_profile=profile)
+        assert plan.status == "blocked" and plan.reason.startswith("reject:")
+        assert plan.arguments is None
+    # Missing input does not attest to an ambiguous situation.
+    missing = ToolCallPlanner().plan(
+        _tool_choice(), tools, nouls={"authorized": 1.0, "capability_present": 1.0},
+    )
+    assert missing.status == "blocked"
 
 
 def test_evaluate_gate_ready_abstain_and_blocked():

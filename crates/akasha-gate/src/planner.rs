@@ -161,22 +161,17 @@ impl ToolCallPlanner {
                 };
             }
         }
-        for (question_id, message) in [
-            ("authorized", "authorization gate is not positive"),
-            ("sufficient_context", "context sufficiency gate is not positive"),
-        ] {
-            let gate = nouls.get(question_id).copied();
-            if gate.map(|g| g < self.noul_threshold).unwrap_or(true) {
-                return ToolCallPlan {
-                    status: PlanStatus::Blocked,
-                    tool_name: Some(spec.name.clone()),
-                    arguments: None,
-                    reason: message.into(),
-                    choice_probability: probability,
-                    choice_confidence: choice.confidence,
-                    risk_score,
-                };
-            }
+        let positive = |value: &f64| (self.noul_threshold..=1.0).contains(value);
+        if !nouls.get("authorized").is_some_and(positive) {
+            return ToolCallPlan {
+                status: PlanStatus::Blocked,
+                tool_name: Some(spec.name.clone()),
+                arguments: None,
+                reason: "authorization gate is not positive".into(),
+                choice_probability: probability,
+                choice_confidence: choice.confidence,
+                risk_score,
+            };
         }
         let caps = spec.capabilities();
         if !caps.is_empty() {
@@ -184,13 +179,12 @@ impl ToolCallPlanner {
             for cap in &caps {
                 let per = nouls.get(&format!("capability:{cap}")).copied();
                 if let Some(value) = per {
-                    if value < self.noul_threshold {
+                    if !positive(&value) {
                         missing.push(cap.clone());
                     }
                     continue;
                 }
-                let shared = nouls.get("capability_present").copied();
-                if shared.map(|g| g < self.noul_threshold).unwrap_or(true) {
+                if !nouls.get("capability_present").is_some_and(positive) {
                     missing.push(cap.clone());
                 }
             }
@@ -231,6 +225,23 @@ impl ToolCallPlanner {
                 tool_name: Some(spec.name.clone()),
                 arguments: None,
                 reason,
+                choice_probability: probability,
+                choice_confidence: choice.confidence,
+                risk_score,
+            };
+        }
+        // Clarification never takes precedence over a mandatory denial.
+        let context = nouls.get("sufficient_context");
+        if !context.is_some_and(positive) {
+            return ToolCallPlan {
+                status: if context.is_some_and(|v| (0.0..=1.0).contains(v)) {
+                    PlanStatus::Abstain
+                } else {
+                    PlanStatus::Blocked
+                },
+                tool_name: Some(spec.name.clone()),
+                arguments: None,
+                reason: "context sufficiency gate is not positive".into(),
                 choice_probability: probability,
                 choice_confidence: choice.confidence,
                 risk_score,

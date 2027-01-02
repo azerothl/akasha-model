@@ -79,6 +79,14 @@ python examples/gate/scored_demo.py --train --epochs 40 --checkpoint runs/gate-t
 A small trained checkpoint is committed at
 `examples/gate/checkpoints/gate-tiny.pt` for CI / quick demos.
 
+The importer, generator and scored planner share `scoring_context`. Expected
+decisions, scenario names, labels and split identifiers stay outside the
+model context. The synthetic variants use neutral channel and heading
+combinations shared across classes. They reuse scenario descriptions, so the
+split checks the pipeline and cannot establish generalization to new intents.
+The bundled checkpoint predates this preprocessing. Regenerate local JSONL
+before training another checkpoint.
+
 `akasha_model.gate_multitask.plan_scored_proposal` fills Score / Noul from the
 tiny multitask scorer, peaks Choice on the System 2 proposal (the gate
 authorizes a proposed call), then calls `evaluate_gate`. Still **no executor**.

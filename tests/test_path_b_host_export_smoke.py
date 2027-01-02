@@ -16,7 +16,7 @@ FIXTURE = GATE / "fixtures" / "host_authorize_export.jsonl"
 
 def test_import_authorize_export_smoke(tmp_path: Path) -> None:
     out = tmp_path / "from_host"
-    env = {**os.environ, "PYTHONPATH": str(GATE)}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT), str(GATE)))}
     proc = subprocess.run(
         [
             sys.executable,
@@ -38,3 +38,10 @@ def test_import_authorize_export_smoke(tmp_path: Path) -> None:
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert "gate-tiny.pt is demo-only" in manifest["note"]
     assert any(path.exists() and path.stat().st_size > 0 for path in out.glob("*.jsonl"))
+    for path in out.glob("*.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            assert set(row["context"]) == {
+                "proposal", "arguments", "confirmation_given", "situation",
+            }
+            assert all("label" in question for question in row["questions"])

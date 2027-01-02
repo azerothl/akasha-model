@@ -203,16 +203,12 @@ class ToolCallPlanner:
                 choice.confidence, score.score,
             )
 
-        for question_id, message in (
-            ("authorized", "authorization gate is not positive"),
-            ("sufficient_context", "context sufficiency gate is not positive"),
-        ):
-            gate = _probability(nouls, question_id)
-            if gate is None or gate < self.noul_threshold:
-                return ToolCallPlan(
-                    "blocked", spec.name, None, message, probability,
-                    choice.confidence, score.score if score else None,
-                )
+        authorized = _probability(nouls, "authorized")
+        if authorized is None or authorized < self.noul_threshold:
+            return ToolCallPlan(
+                "blocked", spec.name, None, "authorization gate is not positive",
+                probability, choice.confidence, score.score if score else None,
+            )
         if spec.required_capabilities:
             # Hosts may AND all caps into ``capability_present``, and/or supply
             # per-capability nouls named ``capability:<token>``.
@@ -246,6 +242,15 @@ class ToolCallPlanner:
         if not valid:
             return ToolCallPlan(
                 "blocked", spec.name, None, reason, probability,
+                choice.confidence, score.score if score else None,
+            )
+        # An explicit lack of context invites clarification only when all
+        # mandatory checks passed. Omitting the signal is a broken contract.
+        context = _probability(nouls, "sufficient_context")
+        if context is None or context < self.noul_threshold:
+            return ToolCallPlan(
+                "blocked" if context is None else "abstain", spec.name, None,
+                "context sufficiency gate is not positive", probability,
                 choice.confidence, score.score if score else None,
             )
         return ToolCallPlan(
